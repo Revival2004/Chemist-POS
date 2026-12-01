@@ -745,6 +745,16 @@ app.post('/api/mpesa/callback', (_req, res) => {
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const httpServer = http.createServer(app);
+  const distPath = path.resolve(__dirname, 'dist');
+
+  app.get('/.well-known/assetlinks.json', (_req, res, next) => {
+    const envJson = process.env.ASSETLINKS_JSON?.trim();
+    if (envJson) {
+      res.type('application/json').send(envJson);
+      return;
+    }
+    next();
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -757,7 +767,10 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    app.use(
+      '/.well-known',
+      express.static(path.join(distPath, '.well-known'), { dotfiles: 'allow' })
+    );
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
