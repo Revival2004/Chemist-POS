@@ -1,0 +1,787 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && request.auth.token.email == 'revivalthuranira@gmail.com';
+    }
+
+    function hasStaffDoc() {
+      return exists(/databases/$(database)/documents/staff/$(request.auth.uid));
+    }
+
+    function staffData() {
+      return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaff() {
+      return isSignedIn() && hasStaffDoc() && staffData().active == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (isActiveStaff() && staffData().role == 'admin');
+    }
+
+    function isPharmacist() {
+      return isAdmin() || (isActiveStaff() && staffData().role == 'pharmacist');
+    }
+
+    function isCashierOrAbove() {
+      return isPharmacist() || (isActiveStaff() && staffData().role == 'cashier');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isStringList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    }
+
+    function isMapList(val, maxItems) {
+      return val is list && val.size() >= 1 && val.size() <= maxItems && val[0] is map;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidStaffMember(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'ppbLicense', 'inviteCode', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && isBoundedString(data.email, 3, 160)
+        && isBoundedString(data.displayName, 1, 120)
+        && data.role in ['admin', 'pharmacist', 'cashier']
+        && data.active is bool
+        && (!('ppbLicense' in data) || isBoundedString(data.ppbLicense, 0, 60))
+        && (!('inviteCode' in data) || isBoundedString(data.inviteCode, 0, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll(['pharmacyName', 'branchName', 'phone', 'address', 'currency', 'defaultVatRate', 'lowStockDefaultThreshold', 'expiryAlertDays', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['pharmacyName', 'branchName', 'phone', 'address', 'kraPin', 'ppbLicense', 'logoUrl', 'currency', 'defaultVatRate', 'mpesaPaybill', 'mpesaTill', 'receiptFooter', 'lowStockDefaultThreshold', 'expiryAlertDays', 'dailyRevenueGoal', 'autoEmailReportsEnabled', 'autoReportEmail', 'autoReportCadence', 'autoReportTime', 'lastAutoReportDate', 'updatedByUid', 'updatedAt'])
+        && isBoundedString(data.pharmacyName, 1, 120)
+        && isBoundedString(data.branchName, 1, 100)
+        && isBoundedString(data.phone, 3, 40)
+        && isBoundedString(data.address, 1, 200)
+        && (!('kraPin' in data) || isBoundedString(data.kraPin, 0, 30))
+        && (!('ppbLicense' in data) || isBoundedString(data.ppbLicense, 0, 60))
+        && (!('logoUrl' in data) || (isBoundedString(data.logoUrl, 0, 65000) && (data.logoUrl == '' || data.logoUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$') || data.logoUrl.matches('^https://[^\\s]+$'))))
+        && data.currency == 'KES'
+        && isNonNegativeNumber(data.defaultVatRate) && data.defaultVatRate <= 50
+        && (!('mpesaPaybill' in data) || isBoundedString(data.mpesaPaybill, 0, 30))
+        && (!('mpesaTill' in data) || isBoundedString(data.mpesaTill, 0, 30))
+        && (!('receiptFooter' in data) || isBoundedString(data.receiptFooter, 0, 240))
+        && isNonNegativeNumber(data.lowStockDefaultThreshold) && data.lowStockDefaultThreshold <= 10000
+        && isNonNegativeNumber(data.expiryAlertDays) && data.expiryAlertDays <= 365
+        && (!('dailyRevenueGoal' in data) || (isNonNegativeNumber(data.dailyRevenueGoal) && data.dailyRevenueGoal <= 100000000))
+        && (!('autoEmailReportsEnabled' in data) || data.autoEmailReportsEnabled is bool)
+        && (!('autoReportEmail' in data) || isBoundedString(data.autoReportEmail, 0, 160))
+        && (!('autoReportCadence' in data) || data.autoReportCadence in ['on_eod_close', 'daily_scheduled', 'both'])
+        && (!('autoReportTime' in data) || (isBoundedString(data.autoReportTime, 0, 10) && (data.autoReportTime == '' || data.autoReportTime.matches('^\\d{2}:\\d{2}$'))))
+        && (!('lastAutoReportDate' in data) || isBoundedString(data.lastAutoReportDate, 0, 20))
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['sku', 'brandName', 'genericName', 'category', 'dosageForm', 'unitOfMeasure', 'isRxRequired', 'isControlled', 'interactionTags', 'taxCategory', 'reorderLevel', 'defaultSellingPrice', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sku', 'barcode', 'brandName', 'genericName', 'category', 'dosageForm', 'strength', 'unitOfMeasure', 'isRxRequired', 'isControlled', 'drugClass', 'interactionTags', 'taxCategory', 'reorderLevel', 'defaultSellingPrice', 'photoUrl', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.sku, 1, 60)
+        && (!('barcode' in data) || isBoundedString(data.barcode, 0, 64))
+        && isBoundedString(data.brandName, 1, 140)
+        && isBoundedString(data.genericName, 1, 140)
+        && isBoundedString(data.category, 1, 60)
+        && isBoundedString(data.dosageForm, 1, 60)
+        && (!('strength' in data) || isBoundedString(data.strength, 0, 60))
+        && isBoundedString(data.unitOfMeasure, 1, 40)
+        && data.isRxRequired is bool
+        && data.isControlled is bool
+        && (!('drugClass' in data) || isBoundedString(data.drugClass, 0, 80))
+        && isStringList(data.interactionTags, 10)
+        && data.taxCategory in ['exempt', 'standard']
+        && isNonNegativeNumber(data.reorderLevel) && data.reorderLevel <= 100000
+        && isNonNegativeNumber(data.defaultSellingPrice) && data.defaultSellingPrice <= 10000000
+        && (!('photoUrl' in data) || (isBoundedString(data.photoUrl, 0, 65000) && (data.photoUrl == '' || data.photoUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$') || data.photoUrl.matches('^https://[^\\s]+$'))))
+        && data.active is bool
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBatch(data) {
+      return data.keys().hasAll(['productId', 'batchNumber', 'expiryDate', 'qtyReceived', 'qtyRemaining', 'costPrice', 'sellingPrice', 'status', 'createdByUid', 'receivedAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'batchNumber', 'expiryDate', 'qtyReceived', 'qtyRemaining', 'costPrice', 'sellingPrice', 'supplierId', 'poId', 'status', 'createdByUid', 'receivedAt', 'updatedAt'])
+        && isValidId(data.productId)
+        && isBoundedString(data.batchNumber, 1, 60)
+        && isBoundedString(data.expiryDate, 8, 20)
+        && data.expiryDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isNonNegativeNumber(data.qtyReceived) && data.qtyReceived <= 1000000
+        && isNonNegativeNumber(data.qtyRemaining) && data.qtyRemaining <= data.qtyReceived
+        && isNonNegativeNumber(data.costPrice) && data.costPrice <= 10000000
+        && isNonNegativeNumber(data.sellingPrice) && data.sellingPrice <= 10000000
+        && (!('supplierId' in data) || isBoundedString(data.supplierId, 0, 128))
+        && (!('poId' in data) || isBoundedString(data.poId, 0, 128))
+        && data.status in ['active', 'quarantined', 'expired']
+        && isValidId(data.createdByUid)
+        && data.receivedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll(['fullName', 'phone', 'gender', 'allergies', 'chronicConditions', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['fullName', 'phone', 'dateOfBirth', 'gender', 'insuranceProvider', 'insuranceMemberNo', 'allergies', 'chronicConditions', 'notes', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.fullName, 1, 140)
+        && isBoundedString(data.phone, 3, 40)
+        && (!('dateOfBirth' in data) || isBoundedString(data.dateOfBirth, 0, 20))
+        && data.gender in ['Female', 'Male', 'Other']
+        && (!('insuranceProvider' in data) || isBoundedString(data.insuranceProvider, 0, 80))
+        && (!('insuranceMemberNo' in data) || isBoundedString(data.insuranceMemberNo, 0, 60))
+        && isStringList(data.allergies, 20)
+        && isStringList(data.chronicConditions, 20)
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 500))
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrescription(data) {
+      return data.keys().hasAll(['rxNumber', 'patientId', 'patientName', 'prescriberName', 'items', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['rxNumber', 'patientId', 'patientName', 'prescriberName', 'prescriberLicense', 'items', 'clinicalNotes', 'status', 'verifiedByUid', 'verifiedByName', 'saleId', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.rxNumber, 1, 40)
+        && isValidId(data.patientId)
+        && isBoundedString(data.patientName, 1, 140)
+        && isBoundedString(data.prescriberName, 1, 120)
+        && (!('prescriberLicense' in data) || isBoundedString(data.prescriberLicense, 0, 60))
+        && isMapList(data.items, 30)
+        && (!('clinicalNotes' in data) || isBoundedString(data.clinicalNotes, 0, 600))
+        && data.status in ['pending', 'verified', 'dispensed', 'cancelled']
+        && (!('verifiedByUid' in data) || isBoundedString(data.verifiedByUid, 0, 128))
+        && (!('verifiedByName' in data) || isBoundedString(data.verifiedByName, 0, 120))
+        && (!('saleId' in data) || isBoundedString(data.saleId, 0, 128))
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll(['receiptNumber', 'shiftId', 'cashierUid', 'cashierName', 'items', 'subtotal', 'discountTotal', 'vatTotal', 'exemptTotal', 'grandTotal', 'payments', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['receiptNumber', 'shiftId', 'cashierUid', 'cashierName', 'patientId', 'patientName', 'rxId', 'items', 'subtotal', 'discountTotal', 'vatTotal', 'exemptTotal', 'grandTotal', 'payments', 'status', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.receiptNumber, 1, 40)
+        && isValidId(data.shiftId)
+        && isValidId(data.cashierUid)
+        && isBoundedString(data.cashierName, 1, 120)
+        && (!('patientId' in data) || isBoundedString(data.patientId, 0, 128))
+        && (!('patientName' in data) || isBoundedString(data.patientName, 0, 140))
+        && (!('rxId' in data) || isBoundedString(data.rxId, 0, 128))
+        && isMapList(data.items, 50)
+        && isNonNegativeNumber(data.subtotal)
+        && isNonNegativeNumber(data.discountTotal)
+        && isNonNegativeNumber(data.vatTotal)
+        && isNonNegativeNumber(data.exemptTotal)
+        && isNonNegativeNumber(data.grandTotal)
+        && isMapList(data.payments, 10)
+        && data.status in ['completed', 'partially_returned', 'refunded']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShift(data) {
+      return data.keys().hasAll(['staffUid', 'staffName', 'openingFloat', 'expectedCash', 'cashSales', 'mpesaSales', 'cardSales', 'insuranceSales', 'salesCount', 'status', 'openedAt', 'updatedAt'])
+        && data.keys().hasOnly(['staffUid', 'staffName', 'openingFloat', 'expectedCash', 'countedCash', 'variance', 'cashSales', 'mpesaSales', 'cardSales', 'insuranceSales', 'salesCount', 'notes', 'status', 'openedAt', 'closedAt', 'updatedAt'])
+        && isValidId(data.staffUid)
+        && isBoundedString(data.staffName, 1, 120)
+        && isNonNegativeNumber(data.openingFloat)
+        && isNonNegativeNumber(data.expectedCash)
+        && (!('countedCash' in data) || isNonNegativeNumber(data.countedCash))
+        && (!('variance' in data) || (data.variance is int || data.variance is float))
+        && isNonNegativeNumber(data.cashSales)
+        && isNonNegativeNumber(data.mpesaSales)
+        && isNonNegativeNumber(data.cardSales)
+        && isNonNegativeNumber(data.insuranceSales)
+        && isNonNegativeNumber(data.salesCount)
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 300))
+        && data.status in ['open', 'closed']
+        && data.openedAt is timestamp
+        && (!('closedAt' in data) || data.closedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['name', 'phone', 'leadTimeDays', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'kraPin', 'paymentTerms', 'leadTimeDays', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.name, 1, 140)
+        && (!('contactPerson' in data) || isBoundedString(data.contactPerson, 0, 120))
+        && isBoundedString(data.phone, 3, 40)
+        && (!('email' in data) || isBoundedString(data.email, 0, 160))
+        && (!('kraPin' in data) || isBoundedString(data.kraPin, 0, 30))
+        && (!('paymentTerms' in data) || isBoundedString(data.paymentTerms, 0, 60))
+        && isNonNegativeNumber(data.leadTimeDays) && data.leadTimeDays <= 365
+        && data.active is bool
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll(['poNumber', 'supplierId', 'supplierName', 'items', 'totalCost', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['poNumber', 'supplierId', 'supplierName', 'items', 'totalCost', 'expectedDate', 'notes', 'status', 'createdByUid', 'createdAt', 'receivedAt', 'updatedAt'])
+        && isBoundedString(data.poNumber, 1, 40)
+        && isValidId(data.supplierId)
+        && isBoundedString(data.supplierName, 1, 140)
+        && isMapList(data.items, 50)
+        && isNonNegativeNumber(data.totalCost)
+        && (!('expectedDate' in data) || isBoundedString(data.expectedDate, 0, 20))
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 400))
+        && data.status in ['draft', 'ordered', 'received', 'cancelled']
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && (!('receivedAt' in data) || data.receivedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockAdjustment(data) {
+      return data.keys().hasAll(['productId', 'productName', 'batchId', 'batchNumber', 'qtyDelta', 'reason', 'performedByUid', 'performedByName', 'createdAt'])
+        && data.keys().hasOnly(['productId', 'productName', 'batchId', 'batchNumber', 'qtyDelta', 'reason', 'notes', 'performedByUid', 'performedByName', 'createdAt'])
+        && isValidId(data.productId)
+        && isBoundedString(data.productName, 1, 140)
+        && isValidId(data.batchId)
+        && isBoundedString(data.batchNumber, 1, 60)
+        && (data.qtyDelta is int || data.qtyDelta is float)
+        && data.qtyDelta >= -100000 && data.qtyDelta <= 100000
+        && data.reason in ['expired_writeoff', 'damaged', 'recount', 'return_restock']
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 300))
+        && isValidId(data.performedByUid)
+        && isBoundedString(data.performedByName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    function hasMatchingPendingInvite(inviteCode, role) {
+      return isValidId(inviteCode)
+        && exists(/databases/$(database)/documents/staffInvites/$(inviteCode))
+        && get(/databases/$(database)/documents/staffInvites/$(inviteCode)).data.status == 'pending'
+        && get(/databases/$(database)/documents/staffInvites/$(inviteCode)).data.email == request.auth.token.email
+        && get(/databases/$(database)/documents/staffInvites/$(inviteCode)).data.role == role;
+    }
+
+    // 1. Staff Directory & RBAC (PII isolated to owner or Admin)
+    match /staff/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSignedIn() && isValidStaffMember(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (isBootstrapAdmin() && request.auth.uid == uid && incoming().role == 'admin' && incoming().active == true)
+          || (request.auth.uid == uid && 'inviteCode' in incoming() && incoming().active == true && hasMatchingPendingInvite(incoming().inviteCode, incoming().role))
+          || (request.auth.uid == uid && incoming().role == 'cashier' && incoming().active == false)
+        );
+      allow update: if isValidId(uid) && isSignedIn() && isValidStaffMember(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'active', 'ppbLicense', 'updatedAt']))
+          ||
+          (request.auth.uid == uid && isActiveStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          ||
+          (request.auth.uid == uid && existing().active == false && 'inviteCode' in incoming() && incoming().active == true && hasMatchingPendingInvite(incoming().inviteCode, incoming().role) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'ppbLicense', 'inviteCode', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    // 2. Store Settings (Single doc 'store')
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'store' && (isAdmin() || isActiveStaff());
+      allow create: if isValidId(settingId) && settingId == 'store' && isAdmin()
+        && isValidStoreSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && settingId == 'store' && isAdmin()
+        && isValidStoreSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['pharmacyName', 'branchName', 'phone', 'address', 'kraPin', 'ppbLicense', 'logoUrl', 'currency', 'defaultVatRate', 'mpesaPaybill', 'mpesaTill', 'receiptFooter', 'lowStockDefaultThreshold', 'expiryAlertDays', 'dailyRevenueGoal', 'autoEmailReportsEnabled', 'autoReportEmail', 'autoReportCadence', 'autoReportTime', 'lastAutoReportDate', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 3. Master Product Catalog
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(productId) && isPharmacist()
+        && isValidProduct(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isPharmacist()
+        && isValidProduct(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'brandName', 'genericName', 'category', 'dosageForm', 'strength', 'unitOfMeasure', 'isRxRequired', 'isControlled', 'drugClass', 'interactionTags', 'taxCategory', 'reorderLevel', 'defaultSellingPrice', 'photoUrl', 'active', 'updatedAt']);
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // 4. Inventory Batches (FEFO lots)
+    match /batches/{batchId} {
+      allow get: if isValidId(batchId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(batchId) && isPharmacist()
+        && isValidBatch(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().receivedAt == request.time
+        && incoming().updatedAt == request.time
+        && (exists(/databases/$(database)/documents/products/$(incoming().productId)) || existsAfter(/databases/$(database)/documents/products/$(incoming().productId)));
+      allow update: if isValidId(batchId) && isCashierOrAbove()
+        && isValidBatch(incoming())
+        && incoming().productId == existing().productId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().receivedAt == existing().receivedAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Pharmacist/Admin full batch update
+          (isPharmacist() && incoming().diff(existing()).affectedKeys().hasOnly(['batchNumber', 'expiryDate', 'qtyRemaining', 'costPrice', 'sellingPrice', 'status', 'updatedAt']))
+          ||
+          // Action: Cashier POS checkout stock deduction (strictly decrementing active non-expired stock)
+          (existing().status == 'active' && incoming().qtyRemaining < existing().qtyRemaining && incoming().diff(existing()).affectedKeys().hasOnly(['qtyRemaining', 'updatedAt']))
+        );
+      allow delete: if isValidId(batchId) && isAdmin();
+    }
+
+    // 5. Patient Clinical Profiles (PII restricted to active verified pharmacy staff)
+    match /patients/{patientId} {
+      allow get: if isValidId(patientId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(patientId) && isCashierOrAbove()
+        && isValidPatient(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(patientId) && isCashierOrAbove()
+        && isValidPatient(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isPharmacist() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'dateOfBirth', 'gender', 'insuranceProvider', 'insuranceMemberNo', 'allergies', 'chronicConditions', 'notes', 'updatedAt']))
+          ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'insuranceProvider', 'insuranceMemberNo', 'updatedAt']))
+        );
+      allow delete: if isValidId(patientId) && isAdmin();
+    }
+
+    // 6. Prescriptions (Clinical queue with Terminal State Locking)
+    match /prescriptions/{rxId} {
+      allow get: if isValidId(rxId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(rxId) && isCashierOrAbove()
+        && isValidPrescription(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().status == 'pending' || (isPharmacist() && incoming().status == 'verified'))
+        && (exists(/databases/$(database)/documents/patients/$(incoming().patientId)) || existsAfter(/databases/$(database)/documents/patients/$(incoming().patientId)));
+      allow update: if isValidId(rxId) && isCashierOrAbove()
+        && isValidPrescription(incoming())
+        && incoming().rxNumber == existing().rxNumber
+        && incoming().patientId == existing().patientId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            // Terminal lock: dispensed/cancelled Rx cannot be edited by non-admins
+            existing().status in ['pending', 'verified']
+            && (
+              // Action: Pharmacist clinical verification or cancellation
+              (isPharmacist() && existing().status == 'pending' && incoming().status in ['verified', 'cancelled'] && incoming().verifiedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'clinicalNotes', 'status', 'verifiedByUid', 'verifiedByName', 'updatedAt']))
+              ||
+              // Action: Dispense verified Rx at POS checkout
+              (existing().status == 'verified' && incoming().status == 'dispensed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'saleId', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 7. Sales & Receipts (Immutable ledger except Admin/Pharmacist return/refund state)
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(saleId) && isCashierOrAbove()
+        && isValidSale(incoming())
+        && incoming().cashierUid == request.auth.uid
+        && incoming().status == 'completed'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (exists(/databases/$(database)/documents/shifts/$(incoming().shiftId)) || existsAfter(/databases/$(database)/documents/shifts/$(incoming().shiftId)));
+      allow update: if isValidId(saleId) && isPharmacist()
+        && isValidSale(incoming())
+        && incoming().receiptNumber == existing().receiptNumber
+        && incoming().shiftId == existing().shiftId
+        && incoming().cashierUid == existing().cashierUid
+        && incoming().grandTotal == existing().grandTotal
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (existing().status != 'refunded' && incoming().status in ['partially_returned', 'refunded'])
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 8. Register Shifts & Cash-Up
+    match /shifts/{shiftId} {
+      allow get: if isValidId(shiftId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(shiftId) && isCashierOrAbove()
+        && isValidShift(incoming())
+        && incoming().staffUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().openedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(shiftId) && isCashierOrAbove()
+        && isValidShift(incoming())
+        && incoming().staffUid == existing().staffUid
+        && incoming().openingFloat == existing().openingFloat
+        && incoming().openedAt == existing().openedAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status == 'open'
+            && existing().staffUid == request.auth.uid
+            && (
+              // Action: Accumulate sale totals during open shift
+              (incoming().status == 'open' && incoming().diff(existing()).affectedKeys().hasOnly(['expectedCash', 'cashSales', 'mpesaSales', 'cardSales', 'insuranceSales', 'salesCount', 'updatedAt']))
+              ||
+              // Action: Close shift with cash count
+              (incoming().status == 'closed' && incoming().closedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['countedCash', 'variance', 'notes', 'status', 'closedAt', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 9. Suppliers Directory
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isPharmacist();
+      allow list: if isPharmacist();
+      allow create: if isValidId(supplierId) && isPharmacist()
+        && isValidSupplier(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(supplierId) && isPharmacist()
+        && isValidSupplier(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'kraPin', 'paymentTerms', 'leadTimeDays', 'active', 'updatedAt']);
+      allow delete: if isValidId(supplierId) && isAdmin();
+    }
+
+    // 10. Purchase Orders (Draft -> Ordered -> Received / Cancelled)
+    match /purchaseOrders/{poId} {
+      allow get: if isValidId(poId) && isPharmacist();
+      allow list: if isPharmacist();
+      allow create: if isValidId(poId) && isPharmacist()
+        && isValidPurchaseOrder(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().status in ['draft', 'ordered']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId)) || existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId)));
+      allow update: if isValidId(poId) && isPharmacist()
+        && isValidPurchaseOrder(incoming())
+        && incoming().poNumber == existing().poNumber
+        && incoming().supplierId == existing().supplierId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status in ['draft', 'ordered']
+            && (
+              (incoming().status in ['draft', 'ordered', 'cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'totalCost', 'expectedDate', 'notes', 'status', 'updatedAt']))
+              ||
+              (existing().status == 'ordered' && incoming().status == 'received' && incoming().receivedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedAt', 'notes', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 11. Stock Adjustments Audit Log (Append-only)
+    match /stockAdjustments/{adjId} {
+      allow get: if isValidId(adjId) && isPharmacist();
+      allow list: if isPharmacist();
+      allow create: if isValidId(adjId) && isPharmacist()
+        && isValidStockAdjustment(incoming())
+        && incoming().performedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (exists(/databases/$(database)/documents/products/$(incoming().productId)) || existsAfter(/databases/$(database)/documents/products/$(incoming().productId)))
+        && (exists(/databases/$(database)/documents/batches/$(incoming().batchId)) || existsAfter(/databases/$(database)/documents/batches/$(incoming().batchId)));
+      allow update, delete: if false;
+    }
+
+    // 12. SaaS Subscription Plans (Basic KSh 12,000/mo & Pro KSh 20,000/mo)
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['plan', 'monthlyPriceKes', 'status', 'billingEmail', 'nextBillingDate', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['plan', 'monthlyPriceKes', 'status', 'billingEmail', 'mpesaPhone', 'lastPaymentRef', 'nextBillingDate', 'updatedByUid', 'updatedAt'])
+        && data.plan in ['trial', 'basic', 'pro']
+        && isNonNegativeNumber(data.monthlyPriceKes) && data.monthlyPriceKes <= 1000000
+        && data.status in ['active', 'trialing', 'past_due']
+        && isBoundedString(data.billingEmail, 3, 160)
+        && (!('mpesaPhone' in data) || isBoundedString(data.mpesaPhone, 0, 40))
+        && (!('lastPaymentRef' in data) || isBoundedString(data.lastPaymentRef, 0, 60))
+        && isBoundedString(data.nextBillingDate, 8, 20)
+        && data.nextBillingDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    match /subscriptions/{subId} {
+      allow get: if isValidId(subId) && subId == 'current' && (isAdmin() || isActiveStaff());
+      allow create: if isValidId(subId) && subId == 'current' && isAdmin()
+        && isValidSubscription(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(subId) && subId == 'current' && isAdmin()
+        && isValidSubscription(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'monthlyPriceKes', 'status', 'billingEmail', 'mpesaPhone', 'lastPaymentRef', 'nextBillingDate', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 13. Billing Invoices (Admin-only, immutable)
+    function isValidBillingInvoice(data) {
+      return data.keys().hasAll(['invoiceNumber', 'plan', 'amountKes', 'paymentMethod', 'billingEmail', 'status', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['invoiceNumber', 'plan', 'amountKes', 'paymentMethod', 'mpesaRef', 'phone', 'billingEmail', 'status', 'createdByUid', 'createdAt'])
+        && isBoundedString(data.invoiceNumber, 1, 40)
+        && data.plan in ['basic', 'pro']
+        && isNonNegativeNumber(data.amountKes) && data.amountKes <= 1000000
+        && data.paymentMethod in ['mpesa', 'paystack', 'card', 'bank']
+        && (!('mpesaRef' in data) || isBoundedString(data.mpesaRef, 0, 60))
+        && (!('phone' in data) || isBoundedString(data.phone, 0, 40))
+        && isBoundedString(data.billingEmail, 3, 160)
+        && data.status in ['paid', 'pending']
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp;
+    }
+
+    match /billingInvoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(invoiceId) && isAdmin()
+        && isValidBillingInvoice(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 14. M-Pesa Transactions Log
+    function isValidMpesaTransaction(data) {
+      return data.keys().hasAll(['checkoutRequestId', 'phone', 'amount', 'accountReference', 'purpose', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['checkoutRequestId', 'phone', 'amount', 'accountReference', 'purpose', 'mpesaReceiptNumber', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.checkoutRequestId, 1, 128)
+        && isBoundedString(data.phone, 3, 40)
+        && isNonNegativeNumber(data.amount) && data.amount <= 10000000
+        && isBoundedString(data.accountReference, 1, 60)
+        && data.purpose in ['pos_sale', 'subscription']
+        && (!('mpesaReceiptNumber' in data) || isBoundedString(data.mpesaReceiptNumber, 0, 60))
+        && data.status in ['pending', 'completed', 'failed']
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /mpesaTransactions/{txId} {
+      allow get: if isValidId(txId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(txId) && isCashierOrAbove()
+        && isValidMpesaTransaction(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(txId) && isCashierOrAbove()
+        && isValidMpesaTransaction(incoming())
+        && incoming().checkoutRequestId == existing().checkoutRequestId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['mpesaReceiptNumber', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 15. Per-User M-Pesa Daraja Config & STK Activation (Strictly Owner-Isolated)
+    function isValidMpesaConfig(data, uid) {
+      return data.keys().hasAll(['uid', 'stkEnabled', 'darajaEnv', 'transactionType', 'shortCode', 'consumerKey', 'consumerSecret', 'passkey', 'callbackUrl', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'stkEnabled', 'darajaEnv', 'transactionType', 'shortCode', 'consumerKey', 'consumerSecret', 'passkey', 'callbackUrl', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.stkEnabled is bool
+        && data.darajaEnv in ['sandbox', 'production']
+        && data.transactionType in ['CustomerPayBillOnline', 'CustomerBuyGoodsOnline']
+        && isBoundedString(data.shortCode, 0, 30)
+        && isBoundedString(data.consumerKey, 0, 200)
+        && isBoundedString(data.consumerSecret, 0, 200)
+        && isBoundedString(data.passkey, 0, 240)
+        && isBoundedString(data.callbackUrl, 0, 240)
+        && data.updatedAt is timestamp;
+    }
+
+    match /mpesaConfigs/{uid} {
+      allow get: if isValidId(uid) && isActiveStaff() && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isValidId(uid) && isActiveStaff() && request.auth.uid == uid
+        && isValidMpesaConfig(incoming(), uid)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isActiveStaff() && request.auth.uid == uid
+        && isValidMpesaConfig(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stkEnabled', 'darajaEnv', 'transactionType', 'shortCode', 'consumerKey', 'consumerSecret', 'passkey', 'callbackUrl', 'updatedAt']);
+      allow delete: if isValidId(uid) && isActiveStaff() && request.auth.uid == uid;
+    }
+
+    // 16. Pre-Approved Staff Onboarding Invites
+    function isValidStaffInvite(data, inviteCode) {
+      return data.keys().hasAll(['inviteCode', 'email', 'displayName', 'role', 'status', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['inviteCode', 'email', 'displayName', 'role', 'ppbLicense', 'status', 'invitedByUid', 'invitedByName', 'claimedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.inviteCode)
+        && data.inviteCode == inviteCode
+        && isBoundedString(data.email, 3, 160)
+        && isBoundedString(data.displayName, 1, 120)
+        && data.role in ['admin', 'pharmacist', 'cashier']
+        && (!('ppbLicense' in data) || isBoundedString(data.ppbLicense, 0, 60))
+        && data.status in ['pending', 'claimed', 'revoked']
+        && isValidId(data.invitedByUid)
+        && isBoundedString(data.invitedByName, 1, 120)
+        && (!('claimedByUid' in data) || isBoundedString(data.claimedByUid, 0, 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /staffInvites/{inviteCode} {
+      allow get: if isValidId(inviteCode) && isSignedIn() && (isAdmin() || (existing().status == 'pending' && existing().email == request.auth.token.email));
+      allow list: if isAdmin();
+      allow create: if isValidId(inviteCode) && isAdmin()
+        && isValidStaffInvite(incoming(), inviteCode)
+        && incoming().status == 'pending'
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteCode) && isSignedIn()
+        && isValidStaffInvite(incoming(), inviteCode)
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().email == existing().email
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'displayName', 'ppbLicense', 'updatedAt']))
+          ||
+          (existing().status == 'pending' && existing().email == request.auth.token.email && incoming().status == 'claimed' && incoming().claimedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt']))
+        );
+      allow delete: if isValidId(inviteCode) && isAdmin();
+    }
+
+    // 17. Daily Operational Expenses
+    function isValidExpense(data) {
+      return data.keys().hasAll(['title', 'category', 'amount', 'paymentMethod', 'dateStr', 'recordedByUid', 'recordedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'category', 'amount', 'paymentMethod', 'dateStr', 'notes', 'recordedByUid', 'recordedByName', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.title, 1, 120)
+        && data.category in ['utilities', 'logistics', 'supplies', 'payroll', 'maintenance', 'other']
+        && isNonNegativeNumber(data.amount) && data.amount <= 10000000
+        && data.paymentMethod in ['cash', 'mpesa', 'bank']
+        && isBoundedString(data.dateStr, 8, 20)
+        && data.dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 300))
+        && isValidId(data.recordedByUid)
+        && isBoundedString(data.recordedByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(expenseId) && isCashierOrAbove()
+        && isValidExpense(incoming())
+        && incoming().recordedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(expenseId) && isAdmin()
+        && isValidExpense(incoming())
+        && incoming().recordedByUid == existing().recordedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'paymentMethod', 'dateStr', 'notes', 'updatedAt']);
+      allow delete: if isValidId(expenseId) && isAdmin();
+    }
+
+    // 18. End-of-Day Closures (Append-only EOD Reset Ledger)
+    function isValidDailyClosure(data) {
+      return data.keys().hasAll(['closedDate', 'revenue', 'cogs', 'grossProfit', 'expensesTotal', 'netProfit', 'salesCount', 'expensesCount', 'closedByUid', 'closedByName', 'closedAt'])
+        && data.keys().hasOnly(['closedDate', 'revenue', 'cogs', 'grossProfit', 'expensesTotal', 'netProfit', 'salesCount', 'expensesCount', 'notes', 'closedByUid', 'closedByName', 'closedAt'])
+        && isBoundedString(data.closedDate, 8, 20)
+        && data.closedDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isNonNegativeNumber(data.revenue)
+        && isNonNegativeNumber(data.cogs)
+        && (data.grossProfit is int || data.grossProfit is float)
+        && isNonNegativeNumber(data.expensesTotal)
+        && (data.netProfit is int || data.netProfit is float)
+        && isNonNegativeNumber(data.salesCount)
+        && isNonNegativeNumber(data.expensesCount)
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 300))
+        && isValidId(data.closedByUid)
+        && isBoundedString(data.closedByName, 1, 120)
+        && data.closedAt is timestamp;
+    }
+
+    match /dailyClosures/{closureId} {
+      allow get: if isValidId(closureId) && isCashierOrAbove();
+      allow list: if isCashierOrAbove();
+      allow create: if isValidId(closureId) && isCashierOrAbove()
+        && isValidDailyClosure(incoming())
+        && incoming().closedByUid == request.auth.uid
+        && incoming().closedAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

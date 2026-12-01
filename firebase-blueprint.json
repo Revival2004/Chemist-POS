@@ -1,0 +1,450 @@
+{
+  "entities": {
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Pharmacy staff account with assigned RBAC role and optional PPB license.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "pharmacist", "cashier"] },
+        "active": { "type": "boolean" },
+        "ppbLicense": { "type": "string", "maxLength": 60 },
+        "inviteCode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "createdAt", "updatedAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Pharmacy configuration including KES VAT rates, licensing, M-Pesa till/paybill, and receipt footer.",
+      "type": "object",
+      "properties": {
+        "pharmacyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "kraPin": { "type": "string", "maxLength": 30 },
+        "ppbLicense": { "type": "string", "maxLength": 60 },
+        "logoUrl": { "type": "string", "maxLength": 65000 },
+        "currency": { "type": "string", "enum": ["KES"] },
+        "defaultVatRate": { "type": "number" },
+        "mpesaPaybill": { "type": "string", "maxLength": 30 },
+        "mpesaTill": { "type": "string", "maxLength": 30 },
+        "receiptFooter": { "type": "string", "maxLength": 240 },
+        "lowStockDefaultThreshold": { "type": "number" },
+        "expiryAlertDays": { "type": "number" },
+        "dailyRevenueGoal": { "type": "number" },
+        "autoEmailReportsEnabled": { "type": "boolean" },
+        "autoReportEmail": { "type": "string", "maxLength": 160 },
+        "autoReportCadence": { "type": "string", "enum": ["on_eod_close", "daily_scheduled", "both"] },
+        "autoReportTime": { "type": "string", "maxLength": 10, "pattern": "^\\d{2}:\\d{2}$" },
+        "lastAutoReportDate": { "type": "string", "maxLength": 20 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pharmacyName", "branchName", "phone", "address", "currency", "defaultVatRate", "lowStockDefaultThreshold", "expiryAlertDays", "updatedByUid", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Master chemist catalog item covering OTC and prescription medicines.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "brandName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "genericName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "dosageForm": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "strength": { "type": "string", "maxLength": 60 },
+        "unitOfMeasure": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "isRxRequired": { "type": "boolean" },
+        "isControlled": { "type": "boolean" },
+        "drugClass": { "type": "string", "maxLength": 80 },
+        "interactionTags": { "type": "array" },
+        "taxCategory": { "type": "string", "enum": ["exempt", "standard"] },
+        "reorderLevel": { "type": "number" },
+        "defaultSellingPrice": { "type": "number" },
+        "photoUrl": { "type": "string", "maxLength": 65000 },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "brandName", "genericName", "category", "dosageForm", "unitOfMeasure", "isRxRequired", "isControlled", "interactionTags", "taxCategory", "reorderLevel", "defaultSellingPrice", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "InventoryBatch": {
+      "title": "InventoryBatch",
+      "description": "Batch-level stock lot with expiry date, cost price, and FEFO tracking.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "expiryDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "qtyReceived": { "type": "number" },
+        "qtyRemaining": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "poId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "quarantined", "expired"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "batchNumber", "expiryDate", "qtyReceived", "qtyRemaining", "costPrice", "sellingPrice", "status", "createdByUid", "receivedAt", "updatedAt"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Patient clinical profile storing contact info, insurance, allergies, and chronic conditions.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["Female", "Male", "Other"] },
+        "insuranceProvider": { "type": "string", "maxLength": 80 },
+        "insuranceMemberNo": { "type": "string", "maxLength": 60 },
+        "allergies": { "type": "array" },
+        "chronicConditions": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "phone", "gender", "allergies", "chronicConditions", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "Prescription intake and pharmacist clinical verification record.",
+      "type": "object",
+      "properties": {
+        "rxNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "prescriberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prescriberLicense": { "type": "string", "maxLength": 60 },
+        "items": { "type": "array" },
+        "clinicalNotes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "verified", "dispensed", "cancelled"] },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByName": { "type": "string", "maxLength": 120 },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rxNumber", "patientId", "patientName", "prescriberName", "items", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Completed POS sale receipt with KES VAT breakdown and split payments.",
+      "type": "object",
+      "properties": {
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "shiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cashierUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 140 },
+        "rxId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "vatTotal": { "type": "number" },
+        "exemptTotal": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "payments": { "type": "array" },
+        "status": { "type": "string", "enum": ["completed", "partially_returned", "refunded"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["receiptNumber", "shiftId", "cashierUid", "cashierName", "items", "subtotal", "discountTotal", "vatTotal", "exemptTotal", "grandTotal", "payments", "status", "createdAt", "updatedAt"]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Register shift record with opening float and end-of-shift cash reconciliation.",
+      "type": "object",
+      "properties": {
+        "staffUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "openingFloat": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "countedCash": { "type": "number" },
+        "variance": { "type": "number" },
+        "cashSales": { "type": "number" },
+        "mpesaSales": { "type": "number" },
+        "cardSales": { "type": "number" },
+        "insuranceSales": { "type": "number" },
+        "salesCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffUid", "staffName", "openingFloat", "expectedCash", "cashSales", "mpesaSales", "cardSales", "insuranceSales", "salesCount", "status", "openedAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Pharmaceutical distributor or wholesale supplier directory entry.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "kraPin": { "type": "string", "maxLength": 30 },
+        "paymentTerms": { "type": "string", "maxLength": 60 },
+        "leadTimeDays": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "leadTimeDays", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Supplier purchase order and goods-received workflow document.",
+      "type": "object",
+      "properties": {
+        "poNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "items": { "type": "array" },
+        "totalCost": { "type": "number" },
+        "expectedDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["draft", "ordered", "received", "cancelled"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["poNumber", "supplierId", "supplierName", "items", "totalCost", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StockAdjustment": {
+      "title": "StockAdjustment",
+      "description": "Immutable stock write-off, expiry disposal, or audit recount entry.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "qtyDelta": { "type": "number" },
+        "reason": { "type": "string", "enum": ["expired_writeoff", "damaged", "recount", "return_restock"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "performedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "performedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "batchId", "batchNumber", "qtyDelta", "reason", "performedByUid", "performedByName", "createdAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Active pharmacy SaaS billing tier (Basic KSh 12,000/mo or Pro KSh 20,000/mo).",
+      "type": "object",
+      "properties": {
+        "plan": { "type": "string", "enum": ["trial", "basic", "pro"] },
+        "monthlyPriceKes": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "trialing", "past_due"] },
+        "billingEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "mpesaPhone": { "type": "string", "maxLength": 40 },
+        "lastPaymentRef": { "type": "string", "maxLength": 60 },
+        "nextBillingDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["plan", "monthlyPriceKes", "status", "billingEmail", "nextBillingDate", "updatedByUid", "updatedAt"]
+    },
+    "BillingInvoice": {
+      "title": "BillingInvoice",
+      "description": "Immutable SaaS subscription payment invoice.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "plan": { "type": "string", "enum": ["basic", "pro"] },
+        "amountKes": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["mpesa", "paystack", "card", "bank"] },
+        "mpesaRef": { "type": "string", "maxLength": 60 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "billingEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["paid", "pending"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "plan", "amountKes", "paymentMethod", "billingEmail", "status", "createdByUid", "createdAt"]
+    },
+    "MpesaTransaction": {
+      "title": "MpesaTransaction",
+      "description": "M-Pesa STK Push and Till/Paybill transaction log.",
+      "type": "object",
+      "properties": {
+        "checkoutRequestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "amount": { "type": "number" },
+        "accountReference": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "purpose": { "type": "string", "enum": ["pos_sale", "subscription"] },
+        "mpesaReceiptNumber": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending", "completed", "failed"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["checkoutRequestId", "phone", "amount", "accountReference", "purpose", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "MpesaDarajaConfig": {
+      "title": "MpesaDarajaConfig",
+      "description": "Per-user Safaricom Daraja credentials and M-Pesa STK Push activation toggle.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stkEnabled": { "type": "boolean" },
+        "darajaEnv": { "type": "string", "enum": ["sandbox", "production"] },
+        "transactionType": { "type": "string", "enum": ["CustomerPayBillOnline", "CustomerBuyGoodsOnline"] },
+        "shortCode": { "type": "string", "maxLength": 30 },
+        "consumerKey": { "type": "string", "maxLength": 200 },
+        "consumerSecret": { "type": "string", "maxLength": 200 },
+        "passkey": { "type": "string", "maxLength": 240 },
+        "callbackUrl": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "stkEnabled", "darajaEnv", "transactionType", "shortCode", "consumerKey", "consumerSecret", "passkey", "callbackUrl", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Pre-approved staff onboarding invitation linked by email and invite code.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "pharmacist", "cashier"] },
+        "ppbLicense": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invitedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteCode", "email", "displayName", "role", "status", "invitedByUid", "invitedByName", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Daily operational pharmacy expense entry for net profit calculation.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["utilities", "logistics", "supplies", "payroll", "maintenance", "other"] },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mpesa", "bank"] },
+        "dateStr": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "amount", "paymentMethod", "dateStr", "recordedByUid", "recordedByName", "createdAt", "updatedAt"]
+    },
+    "DailyClosure": {
+      "title": "DailyClosure",
+      "description": "End-of-day reset and daily financial summary snapshot.",
+      "type": "object",
+      "properties": {
+        "closedDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "revenue": { "type": "number" },
+        "cogs": { "type": "number" },
+        "grossProfit": { "type": "number" },
+        "expensesTotal": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "salesCount": { "type": "number" },
+        "expensesCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "closedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "closedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["closedDate", "revenue", "cogs", "grossProfit", "expensesTotal", "netProfit", "salesCount", "expensesCount", "closedByUid", "closedByName", "closedAt"]
+    }
+  },
+  "firestore": {
+    "/staff/{uid}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Staff user roles and activation status."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Pharmacy store settings (document ID 'store')."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Master medicine and OTC product catalog."
+    },
+    "/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/InventoryBatch" },
+      "description": "Batch-level inventory lots with expiry dates."
+    },
+    "/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Patient clinical records and allergies."
+    },
+    "/prescriptions/{rxId}": {
+      "schema": { "$ref": "#/entities/Prescription" },
+      "description": "Prescription queue and pharmacist verification records."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "POS transactions and receipt ledger."
+    },
+    "/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/Shift" },
+      "description": "Register shifts and cash-up reconciliation."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Pharmaceutical suppliers directory."
+    },
+    "/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Supplier purchase orders and goods received records."
+    },
+    "/stockAdjustments/{adjId}": {
+      "schema": { "$ref": "#/entities/StockAdjustment" },
+      "description": "Audit log for stock write-offs, expiry disposals, and recounts."
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "Store SaaS subscription plan (document ID 'current')."
+    },
+    "/billingInvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/BillingInvoice" },
+      "description": "Paid subscription invoices."
+    },
+    "/mpesaTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/MpesaTransaction" },
+      "description": "M-Pesa STK Push and Till verification log."
+    },
+    "/mpesaConfigs/{uid}": {
+      "schema": { "$ref": "#/entities/MpesaDarajaConfig" },
+      "description": "Per-user Safaricom Daraja credentials and STK Push toggle."
+    },
+    "/staffInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Pre-approved staff onboarding invitations."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Daily operational pharmacy expenses."
+    },
+    "/dailyClosures/{closureId}": {
+      "schema": { "$ref": "#/entities/DailyClosure" },
+      "description": "End-of-day financial reset and summary closures."
+    }
+  }
+}

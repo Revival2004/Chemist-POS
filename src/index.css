@@ -1,0 +1,103 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --heading-tracking: -0.02em;
+    font-size: 16px;
+  }
+
+  html[data-font-size='compact'] {
+    font-size: 14.5px;
+  }
+
+  html[data-font-size='standard'] {
+    font-size: 16px;
+  }
+
+  html[data-font-size='large'] {
+    font-size: 17.5px;
+  }
+
+  html[data-font-size='xlarge'] {
+    font-size: 19px;
+  }
+
+  html[data-font-style='clinical'] {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --heading-tracking: -0.02em;
+  }
+
+  html[data-font-style='modern'] {
+    --font-display: 'Inter', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+    --heading-tracking: -0.025em;
+  }
+
+  html[data-font-style='editorial'] {
+    --font-display: 'Lora', Georgia, Cambria, serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --heading-tracking: -0.015em;
+  }
+
+  html[data-font-style='geometric'] {
+    --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+    --heading-tracking: -0.03em;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+    line-height: 1.5;
+  }
+
+  .dark body {
+    background-color: #020617;
+    color: #f1f5f9;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: var(--heading-tracking);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-display-bold {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: var(--heading-tracking);
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-receipt-area,
+  #printable-receipt-area * {
+    visibility: visible;
+  }
+  #printable-receipt-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff;
+    color: #000000;
+    padding: 16px;
+  }
+}

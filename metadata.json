@@ -1,0 +1,6 @@
+{
+  "name": "BlueCross Chemist POS",
+  "description": "All-inclusive retail and dispensing chemist POS with KES/VAT billing, prescription workflows, patient profiles, FEFO batch & expiry tracking, supplier orders, and shift cash-up.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
