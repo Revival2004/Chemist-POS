@@ -1,5 +1,6 @@
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { scopedDoc } from './tenantScope';
 
 function addDaysIso(days: number): string {
   const d = new Date();
@@ -7,13 +8,14 @@ function addDaysIso(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export async function seedSamplePharmacyData(uid: string, staffName: string): Promise<void> {
+export async function seedSamplePharmacyData(uid: string, staffName: string, businessId?: string): Promise<void> {
   const batch = writeBatch(db);
   const now = serverTimestamp();
 
   // 1. Default Store Settings
-  batch.set(doc(db, 'settings', 'store'), {
-    pharmacyName: 'BlueCross POS',
+  batch.set(scopedDoc(db, 'settings', 'store', businessId), {
+    pharmacyName: 'Insight Health Pharmacy',
+    industryId: 'pharmacy',
     branchName: 'Westlands Medical Arcade',
     phone: '+254 712 345 678',
     address: 'Ring Road Westlands, Nairobi',
@@ -23,7 +25,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
     defaultVatRate: 16,
     mpesaPaybill: '',
     mpesaTill: '',
-    receiptFooter: 'Thank you for choosing BlueCross POS. Medicines dispensed cannot be returned once seal is broken.',
+    receiptFooter: 'Thank you for choosing Insight POS. Medicines dispensed cannot be returned once seal is broken.',
     lowStockDefaultThreshold: 20,
     expiryAlertDays: 90,
     dailyRevenueGoal: 50000,
@@ -69,7 +71,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
   ];
 
   for (const s of suppliers) {
-    batch.set(doc(db, 'suppliers', s.id), {
+    batch.set(scopedDoc(db, 'suppliers', s.id, businessId), {
       name: s.name,
       contactPerson: s.contactPerson,
       phone: s.phone,
@@ -377,7 +379,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
   ];
 
   for (const p of products) {
-    batch.set(doc(db, 'products', p.id), {
+    batch.set(scopedDoc(db, 'products', p.id, businessId), {
       sku: p.sku,
       barcode: p.barcode,
       brandName: p.brandName,
@@ -424,7 +426,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
   ];
 
   for (const b of batches) {
-    batch.set(doc(db, 'batches', b.id), {
+    batch.set(scopedDoc(db, 'batches', b.id, businessId), {
       productId: b.productId,
       batchNumber: b.batchNumber,
       expiryDate: b.expiryDate,
@@ -481,7 +483,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
   ];
 
   for (const pat of patients) {
-    batch.set(doc(db, 'patients', pat.id), {
+    batch.set(scopedDoc(db, 'patients', pat.id, businessId), {
       fullName: pat.fullName,
       phone: pat.phone,
       dateOfBirth: pat.dateOfBirth,
@@ -498,7 +500,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
   }
 
   // 6. Prescriptions (1 Pending Pharmacist Check, 1 Verified Ready for POS)
-  batch.set(doc(db, 'prescriptions', 'rx_seed_001'), {
+  batch.set(scopedDoc(db, 'prescriptions', 'rx_seed_001', businessId), {
     rxNumber: 'RX-2026-0101',
     patientId: 'pat_david_kamau',
     patientName: 'David Kamau Njoroge',
@@ -529,7 +531,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
     updatedAt: now,
   });
 
-  batch.set(doc(db, 'prescriptions', 'rx_seed_002'), {
+  batch.set(scopedDoc(db, 'prescriptions', 'rx_seed_002', businessId), {
     rxNumber: 'RX-2026-0102',
     patientId: 'pat_amina_hassan',
     patientName: 'Amina Hassan',
@@ -559,7 +561,7 @@ export async function seedSamplePharmacyData(uid: string, staffName: string): Pr
   });
 
   // 7. Ordered Purchase Order ready to test Goods Received (GRN)
-  batch.set(doc(db, 'purchaseOrders', 'po_seed_001'), {
+  batch.set(scopedDoc(db, 'purchaseOrders', 'po_seed_001', businessId), {
     poNumber: 'PO-2026-0041',
     supplierId: 'sup_laborex',
     supplierName: 'Laborex Kenya Distributors',

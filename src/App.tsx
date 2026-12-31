@@ -4,52 +4,86 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Bell,
+  BookmarkPlus,
+  Building2,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   CreditCard,
   Database,
+  Globe,
   HeartPulse,
+  HelpCircle,
   Home,
   LogOut,
   Menu,
   Moon,
   Package,
-  PackageX,
+  PanelLeftClose,
+  PanelLeftOpen,
   Receipt,
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
   ShoppingCart,
+  Sparkles,
   Sun,
   Truck,
   Wallet,
   X,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
+import { AiSystemGuideDrawer } from './components/AiSystemGuideDrawer';
 import { BrandLogo } from './components/BrandLogo';
+import { BusinessSwitcherModal } from './components/BusinessSwitcherModal';
+import { ColorThemePicker } from './components/ColorThemePicker';
+import {
+  COLOR_THEME_STORAGE_KEY,
+  type ColorThemeId,
+  getColorThemeOption,
+  isValidColorThemeId,
+  resolveActiveThemeKey,
+} from './lib/colorThemes';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalStockSearchModal } from './components/GlobalStockSearchModal';
+import { ProductImage, ProductIndustryProvider } from './components/ProductMedia';
 import { PrintModal } from './components/PrintModal';
 import { ProductQuickActionModal } from './components/ProductQuickActionModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { useRealtimeSheetsSync } from './hooks/useRealtimeSheetsSync';
+import { clearSheetsAccessToken } from './lib/googleSheets';
 import {
   buildReportEmailPayload,
+  canApplySaleDiscount,
   computeHighMarginProducts,
+  computeShiftTotalsAfterRefund,
+  daysUntilExpiry,
   formatKES,
   generateDocId,
   getExpiryTier,
   getFefoBatches,
+  MAIN_BRANCH_ID,
+  matchesBranchFilter,
+  matchesMedicineQuery,
   parseTimestamp,
+  resolveBranchId,
   sanitizeProductPhotoUrl,
   sanitizeString,
   toLocalDateKey,
@@ -64,10 +98,17 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
+  applyQueuedOpsToState,
   enqueueOfflineOp,
+  getActiveBootStaffSession,
   getOfflineQueue,
+  getValidOfflineAuthCache,
+  hydrateOfflineQueueFromIdb,
+  hydrateOfflineSnapshotFromIdb,
+  isNetworkOrOfflineError,
   loadOfflineSnapshot,
   markStaffLoggedOut,
+  OfflineAppState,
   OfflineQueuedOp,
   QueuedSaleOp,
   QueuedShiftOpenOp,
@@ -75,29 +116,76 @@ import {
   saveActiveStaffCache,
   saveOfflineSnapshot,
 } from './lib/offlineCache';
+import { computeLoyaltyTier } from './lib/clinical';
+import {
+  fetchPlatformPricingApi,
+  syncTenantSubscriptionApi,
+  type TenantBillingSnapshot,
+} from './lib/billingApi';
 import {
   clearAllSessionProgress,
   getSessionScrollY,
   saveSessionScrollY,
   useSessionState,
 } from './lib/sessionProgress';
+import {
+  computeDaysRemaining,
+  computeSubscriptionStatus,
+  CYCLE_LABELS,
+  DEFAULT_PLATFORM_PRICING,
+  type ExpiryReminderStage,
+  getExpiryNotificationStage,
+  getPlanCyclePriceKes,
+  hasFeatureAccess,
+  isLifetimeExpiry,
+  isLifetimeOwnerEmail,
+  LIFETIME_EXPIRY_DATE,
+  normalizeBillingCycle,
+  normalizePlanId,
+  PLAN_CATALOG,
+  SUPER_ADMIN_EMAIL,
+} from './lib/subscriptionPolicy';
+import { resolveIndustryDefinition, supportsWeightedAvgInventoryPricing } from './lib/industryRegistry';
+import {
+  resolveSaleDraftAgainstStore,
+  type AiSaleDraft,
+  type PendingAiCheckoutRequest,
+} from './lib/aiSaleDraft';
+import {
+  getActiveTenantBusinessId,
+  isRootLegacyBusiness,
+  LEGACY_ROOT_BUSINESS_ID,
+  scopedCollection,
+  scopedDoc,
+  setActiveTenantBusinessId,
+} from './lib/tenantScope';
 import { seedSamplePharmacyData } from './lib/seedData';
 import {
+  AuditLogEntry,
   BillingInvoice,
   BLUEPRINT_LIMITS,
+  Branch,
+  BranchTransfer,
+  BusinessAccount,
   CartItem,
   DailyClosure,
+  EtimsConfig,
   Expense,
   FontSizePreference,
   FontStylePreference,
   HeldCart,
   InventoryBatch,
   MpesaDarajaConfig,
+  MpesaTransaction,
+  NotificationRecord,
   Patient,
+  PlatformPricingConfig,
   Prescription,
+  PriceHistoryEntry,
   Product,
   PurchaseOrder,
   Sale,
+  SaleEtimsRecord,
   Shift,
   StaffInvite,
   StaffMember,
@@ -105,17 +193,22 @@ import {
   StoreSettings,
   SubscriptionPlan,
   Supplier,
+  SupplierPayment,
 } from './types/pharmacy';
 import { AnalyticsView } from './views/AnalyticsView';
 import { BillingView } from './views/BillingView';
-import { HomeDashboardView } from './views/HomeDashboardView';
-import { InventoryView } from './views/InventoryView';
+import { DashboardQuickRoute, HomeDashboardView } from './views/HomeDashboardView';
+import { InsightOnlineDashboardView } from './views/InsightOnlineDashboardView';
+import { InsightOnlineStorefrontView } from './views/InsightOnlineStorefrontView';
+import { InventoryNavigationIntent, InventoryView } from './views/InventoryView';
 import { PatientsView } from './views/PatientsView';
 import { PosTerminalView } from './views/PosTerminalView';
 import { PrescriptionsView } from './views/PrescriptionsView';
+import { RequestedItemsView } from './views/RequestedItemsView';
 import { ShiftsAndSalesView } from './views/ShiftsAndSalesView';
 import { StaffAndSettingsView } from './views/StaffAndSettingsView';
 import { SuppliersView } from './views/SuppliersView';
+import type { OnlineSubscription } from './types/insightOnline';
 
 type NavSection =
   | 'home'
@@ -123,14 +216,17 @@ type NavSection =
   | 'prescriptions'
   | 'patients'
   | 'inventory'
+  | 'requested'
   | 'suppliers'
   | 'shifts'
   | 'analytics'
+  | 'insight_online'
   | 'billing'
   | 'settings';
 
 const DEFAULT_SETTINGS: StoreSettings = {
-  pharmacyName: 'BlueCross POS',
+  pharmacyName: 'Insight Health',
+  industryId: 'pharmacy',
   branchName: 'Main Branch',
   phone: '+254 700 000 000',
   address: 'Nairobi, Kenya',
@@ -141,7 +237,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   defaultVatRate: 16,
   mpesaPaybill: '',
   mpesaTill: '',
-  receiptFooter: 'Thank you for choosing BlueCross POS.',
+  receiptFooter: 'Thank you for choosing Insight POS.',
   lowStockDefaultThreshold: 20,
   expiryAlertDays: 90,
   dailyRevenueGoal: 50000,
@@ -149,33 +245,91 @@ const DEFAULT_SETTINGS: StoreSettings = {
   autoReportEmail: '',
   autoReportCadence: 'on_eod_close',
   autoReportTime: '20:00',
+  businessDayEndTime: '23:59',
+  autoPrintMpesaReceipt: true,
   lastAutoReportDate: '',
 };
 
+interface RawBootSnapshotState extends OfflineAppState {
+  branches: Branch[];
+  subscription: SubscriptionPlan | null;
+  billingSnapshot: TenantBillingSnapshot | null;
+}
+
+function createInitialBootBundle(): {
+  activeBusinessId: string;
+  cachedStaff: StaffMember | null;
+  hasSnapshot: boolean;
+  baseRaw: RawBootSnapshotState;
+} {
+  const activeBusinessId = getActiveTenantBusinessId();
+  const cachedStaff = getActiveBootStaffSession();
+  const snapshot = cachedStaff ? loadOfflineSnapshot(activeBusinessId) : null;
+  return {
+    activeBusinessId,
+    cachedStaff,
+    hasSnapshot: Boolean(cachedStaff && snapshot),
+    baseRaw: {
+      settings: snapshot?.settings || DEFAULT_SETTINGS,
+      products: snapshot?.products || [],
+      batches: snapshot?.batches || [],
+      patients: snapshot?.patients || [],
+      prescriptions: snapshot?.prescriptions || [],
+      sales: snapshot?.sales || [],
+      shifts: snapshot?.shifts || [],
+      expenses: snapshot?.expenses || [],
+      dailyClosures: snapshot?.dailyClosures || [],
+      suppliers: snapshot?.suppliers || [],
+      purchaseOrders: snapshot?.purchaseOrders || [],
+      supplierPayments: snapshot?.supplierPayments || [],
+      adjustments: snapshot?.adjustments || [],
+      branches: snapshot?.branches || [],
+      subscription: snapshot?.subscription ?? null,
+      billingSnapshot: snapshot?.billingSnapshot ?? null,
+    },
+  };
+}
+
 function ChemistPosApp() {
+  const [bootBundle] = useState(() => createInitialBootBundle());
+  const [activeBusinessId, setActiveBusinessId] = useState<string>(() => bootBundle.activeBusinessId);
+  const [businessesDocs, setBusinessesDocs] = useState<BusinessAccount[]>([]);
+  const [businessSwitcherOpen, setBusinessSwitcherOpen] = useState(false);
+  const [pricingConfig, setPricingConfig] = useState<PlatformPricingConfig>(DEFAULT_PLATFORM_PRICING);
+  const pricingConfigRef = useRef<PlatformPricingConfig>(DEFAULT_PLATFORM_PRICING);
+  useEffect(() => {
+    pricingConfigRef.current = pricingConfig;
+  }, [pricingConfig]);
+  const [signedOutExplicitly, setSignedOutExplicitly] = useState(false);
+  const signedOutExplicitlyRef = useRef(false);
+
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffMember | null>(null);
   const [offlineStaffProfile, setOfflineStaffProfile] = useSessionState<StaffMember | null>(
     'app_offline_staff',
-    null
+    () => bootBundle.cachedStaff
   );
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authLoading, setAuthLoading] = useState(() => !bootBundle.cachedStaff);
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [offlineWarning, setOfflineWarning] = useState<string | null>(null);
-  const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedOp[]>(() => getOfflineQueue());
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedOp[]>(() =>
+    getOfflineQueue(bootBundle.activeBusinessId)
+  );
   const [syncingQueue, setSyncingQueue] = useState(false);
 
   const wasOfflineRef = useRef<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const syncingRef = useRef<boolean>(false);
-  const autoTrialStartedRef = useRef<boolean>(false);
+  const hydratedBusinessRef = useRef<string>(bootBundle.activeBusinessId);
+  const subscriptionSyncedKeyRef = useRef<string>('');
+  const lastExpiryNotifKeyRef = useRef<string>('');
   const initialLowStockNotifiedRef = useRef<boolean>(false);
   const autoReportSendingRef = useRef<boolean>(false);
   const scrollRestoredRef = useRef<boolean>(false);
-  const offlineHydratedRef = useRef<boolean>(false);
 
   // Dark Mode State (persisted)
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -238,6 +392,16 @@ function ChemistPosApp() {
     }
   }, [fontStyle]);
 
+  const [colorTheme, setColorTheme] = useState<ColorThemeId>(() => {
+    try {
+      const saved = localStorage.getItem(COLOR_THEME_STORAGE_KEY);
+      if (isValidColorThemeId(saved)) return saved;
+    } catch {
+      // Ignore storage quota errors
+    }
+    return 'auto';
+  });
+
   // Initial URL parameters (Paystack callback or Staff Invite onboarding)
   const [initialUrlParams] = useState(() => {
     try {
@@ -263,40 +427,169 @@ function ChemistPosApp() {
   const [activeNav, setActiveNav] = useSessionState<NavSection>('app_active_nav', () =>
     initialUrlParams.hasPaystackRef ? 'billing' : 'home'
   );
+  const [navHistory, setNavHistory] = useState<NavSection[]>([]);
+  const prevNavRef = useRef<NavSection>(activeNav);
+  const goingBackRef = useRef(false);
+  useEffect(() => {
+    const prev = prevNavRef.current;
+    if (prev !== activeNav) {
+      if (goingBackRef.current) {
+        goingBackRef.current = false;
+      } else {
+        setNavHistory((hist) => {
+          const trimmed = hist.filter((s) => s !== activeNav).slice(-14);
+          if (trimmed[trimmed.length - 1] === prev) return trimmed;
+          return [...trimmed, prev];
+        });
+      }
+      prevNavRef.current = activeNav;
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    }
+  }, [activeNav]);
+
+  const handleGoBack = useCallback(() => {
+    setNavHistory((hist) => {
+      const nextHist = [...hist];
+      const target = nextHist.pop() || 'home';
+      goingBackRef.current = true;
+      setActiveNav(target === activeNav ? 'home' : target);
+      return nextHist;
+    });
+  }, [activeNav, setActiveNav]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useSessionState<boolean>('app_sidebar_collapsed', false);
   const [claimingInvite, setClaimingInvite] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [aiGuideOpen, setAiGuideOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useSessionState<boolean>('app_global_search_open', false);
+  const [headerSearchQuery, setHeaderSearchQuery] = useState('');
+  const [headerSearchFocused, setHeaderSearchFocused] = useState(false);
+  const [branchDropdownOpen, setBranchDropdownOpen] = useState(false);
+  const [branchSearchQuery, setBranchSearchQuery] = useState('');
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [lowStockBellOpen, setLowStockBellOpen] = useState(false);
+  const [notifFilter, setNotifFilter] = useState<'all' | 'stock' | 'expiry' | 'payments' | 'suppliers' | 'shifts'>('all');
+  const [dismissedAlertIds, setDismissedAlertIds] = useSessionState<string[]>('app_dismissed_alerts', []);
+  const [inventoryIntent, setInventoryIntent] = useState<InventoryNavigationIntent | null>(null);
+  const [pendingReorderDraft, setPendingReorderDraft] = useState<
+    Array<{ productId: string; productName: string; qtyOrdered: number; unitCost: number; supplierId?: string }>
+  >([]);
+  const [patientAddNonce, setPatientAddNonce] = useState(0);
   const [inspectedProduct, setInspectedProduct] = useSessionState<Product | null>('app_inspected_product', null);
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' | 'info' } | null>(null);
   const [printSale, setPrintSale] = useSessionState<Sale | null>('app_print_sale', null);
+  const [autoPrintSaleId, setAutoPrintSaleId] = useState<string | null>(null);
   const [openShiftModal, setOpenShiftModal] = useSessionState<boolean>('app_open_shift_modal', false);
-  const [openingFloatInput, setOpeningFloatInput] = useSessionState<string>('app_opening_float_input', '5000');
+  const [openingFloatInput, setOpeningFloatInput] = useSessionState<string>('app_opening_float_input', '0');
   const [openingShift, setOpeningShift] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  // Live Firestore Collections
-  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [batches, setBatches] = useState<InventoryBatch[]>([]);
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
-  const [sales, setSales] = useState<Sale[]>([]);
-  const [shifts, setShifts] = useState<Shift[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [dailyClosures, setDailyClosures] = useState<DailyClosure[]>([]);
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
-  const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
+  // Synced Base Collections (hydrated synchronously from cached snapshot on boot)
+  const [rawSettings, setRawSettings] = useState<StoreSettings>(() => bootBundle.baseRaw.settings);
+  const [branches, setBranches] = useState<Branch[]>(() => bootBundle.baseRaw.branches);
+  const [branchTransfers, setBranchTransfers] = useState<BranchTransfer[]>([]);
+  const [activeBranchId, setActiveBranchId] = useSessionState<string>('app_active_branch', MAIN_BRANCH_ID);
+  const [rawProducts, setRawProducts] = useState<Product[]>(() => bootBundle.baseRaw.products);
+  const [rawBatches, setRawBatches] = useState<InventoryBatch[]>(() => bootBundle.baseRaw.batches);
+  const [rawPatients, setRawPatients] = useState<Patient[]>(() => bootBundle.baseRaw.patients);
+  const [rawPrescriptions, setRawPrescriptions] = useState<Prescription[]>(
+    () => bootBundle.baseRaw.prescriptions
+  );
+  const [rawSales, setRawSales] = useState<Sale[]>(() => bootBundle.baseRaw.sales);
+  const [rawShifts, setRawShifts] = useState<Shift[]>(() => bootBundle.baseRaw.shifts);
+  const [rawExpenses, setRawExpenses] = useState<Expense[]>(() => bootBundle.baseRaw.expenses);
+  const [rawDailyClosures, setRawDailyClosures] = useState<DailyClosure[]>(
+    () => bootBundle.baseRaw.dailyClosures
+  );
+  const [rawSuppliers, setRawSuppliers] = useState<Supplier[]>(() => bootBundle.baseRaw.suppliers);
+  const [rawPurchaseOrders, setRawPurchaseOrders] = useState<PurchaseOrder[]>(
+    () => bootBundle.baseRaw.purchaseOrders
+  );
+  const [rawSupplierPayments, setRawSupplierPayments] = useState<SupplierPayment[]>(
+    () => bootBundle.baseRaw.supplierPayments
+  );
+  const [rawAdjustments, setRawAdjustments] = useState<StockAdjustment[]>(
+    () => bootBundle.baseRaw.adjustments
+  );
+  const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
+  const [mpesaTransactions, setMpesaTransactions] = useState<MpesaTransaction[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
-  const [subscription, setSubscription] = useState<SubscriptionPlan | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionPlan | null>(
+    () => bootBundle.baseRaw.subscription
+  );
+  const [billingSnapshot, setBillingSnapshot] = useState<TenantBillingSnapshot | null>(
+    () => bootBundle.baseRaw.billingSnapshot
+  );
+  const [dismissedExpiryStage, setDismissedExpiryStage] = useSessionState<string | null>(
+    'app_dismissed_expiry_stage',
+    null
+  );
   const [billingInvoices, setBillingInvoices] = useState<BillingInvoice[]>([]);
   const [mpesaConfig, setMpesaConfig] = useState<MpesaDarajaConfig | null>(null);
-  const [dataLoading, setDataLoading] = useState(true);
+  const [etimsConfig, setEtimsConfig] = useState<EtimsConfig | null>(null);
+  const [onlineSubscription, setOnlineSubscription] = useState<OnlineSubscription | null>(null);
+  const [onlineStoreSlug, setOnlineStoreSlug] = useState<string>('');
+  const [previewStoreSlug, setPreviewStoreSlug] = useState<string | null>(null);
+  const [dataLoading, setDataLoading] = useState<boolean>(() => !bootBundle.hasSnapshot);
+
+  // Merge pending offline queue deterministically over raw server/cached state
+  const effectiveAppState = useMemo<OfflineAppState>(() => {
+    const base: OfflineAppState = {
+      settings: rawSettings,
+      products: rawProducts,
+      batches: rawBatches,
+      patients: rawPatients,
+      prescriptions: rawPrescriptions,
+      sales: rawSales,
+      shifts: rawShifts,
+      expenses: rawExpenses,
+      dailyClosures: rawDailyClosures,
+      suppliers: rawSuppliers,
+      purchaseOrders: rawPurchaseOrders,
+      supplierPayments: rawSupplierPayments,
+      adjustments: rawAdjustments,
+    };
+    return offlineQueue.length > 0 ? applyQueuedOpsToState(base, offlineQueue) : base;
+  }, [
+    rawSettings,
+    rawProducts,
+    rawBatches,
+    rawPatients,
+    rawPrescriptions,
+    rawSales,
+    rawShifts,
+    rawExpenses,
+    rawDailyClosures,
+    rawSuppliers,
+    rawPurchaseOrders,
+    rawSupplierPayments,
+    rawAdjustments,
+    offlineQueue,
+  ]);
+
+  const {
+    settings,
+    products,
+    batches,
+    patients,
+    prescriptions,
+    sales,
+    shifts,
+    expenses,
+    dailyClosures,
+    suppliers,
+    purchaseOrders,
+    supplierPayments,
+    adjustments,
+  } = effectiveAppState;
 
   // Counter Cart State (lifted & session-persisted so Rx / Patient / QuickAction views & refreshes preserve cart)
   const [cart, setCart] = useSessionState<CartItem[]>('app_cart', []);
+  const [pendingAiCheckout, setPendingAiCheckout] = useState<PendingAiCheckoutRequest | null>(null);
   const [selectedPatientId, setSelectedPatientId] = useSessionState<string>('app_selected_patient_id', '');
   const [linkedRxId, setLinkedRxId] = useSessionState<string>('app_linked_rx_id', '');
   const [heldCarts, setHeldCarts] = useSessionState<HeldCart[]>('app_held_carts', []);
@@ -335,23 +628,65 @@ function ChemistPosApp() {
     [notify]
   );
 
-  // Keyboard shortcuts (Ctrl+K / Cmd+K for Global Stock Search, Escape to close)
+  // Keyboard shortcuts (Ctrl/Cmd+K Search, Shift+? Help, Ctrl/Cmd+Shift+1..9 Nav, Shift+O Open Shift, Escape)
+  const navShortcutRef = useRef<{
+    visibleIds: NavSection[];
+    canOpenShift: boolean;
+    hasActiveShift: boolean;
+  }>({ visibleIds: [], canOpenShift: false, hasActiveShift: false });
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      const inInput = Boolean(
+        target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      );
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setGlobalSearchOpen((open) => !open);
+      } else if (e.key === '?' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setHelpModalOpen((open) => !open);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
+        const digitMatch = /^Digit([1-9])$/.exec(e.code);
+        if (digitMatch) {
+          const idx = Number(digitMatch[1]) - 1;
+          const targetNav = navShortcutRef.current.visibleIds[idx];
+          if (targetNav) {
+            e.preventDefault();
+            setActiveNav(targetNav);
+            setMobileMenuOpen(false);
+          }
+        }
+      } else if (
+        !inInput &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.shiftKey &&
+        e.key.toLowerCase() === 'o' &&
+        navShortcutRef.current.canOpenShift &&
+        !navShortcutRef.current.hasActiveShift
+      ) {
+        e.preventDefault();
+        setOpenShiftModal(true);
       } else if (e.key === 'Escape') {
         setGlobalSearchOpen(false);
         setLowStockBellOpen(false);
         setInspectedProduct(null);
+        setHelpModalOpen(false);
+        setHeaderSearchFocused(false);
+        setBranchDropdownOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // 1. Monitor browser online/offline & periodic Firestore reachability
+  // 1. Monitor browser online/offline & startup Firestore reachability
   useEffect(() => {
     let mounted = true;
     const probeConnection = () => {
@@ -369,13 +704,11 @@ function ChemistPosApp() {
     probeConnection();
     window.addEventListener('offline', handleBrowserOffline);
     window.addEventListener('online', probeConnection);
-    const intervalId = window.setInterval(probeConnection, 25000);
 
     return () => {
       mounted = false;
       window.removeEventListener('offline', handleBrowserOffline);
       window.removeEventListener('online', probeConnection);
-      window.clearInterval(intervalId);
     };
   }, [updateConnectionStatus]);
 
@@ -403,6 +736,23 @@ function ChemistPosApp() {
       }
       if (invite.email.toLowerCase() !== (user.email || '').toLowerCase()) {
         return { ok: false, message: `This invite belongs to ${invite.email}.` };
+      }
+      const rawExp = invite.expiresAt as { toMillis?: () => number; seconds?: number } | undefined;
+      const expMs =
+        rawExp && typeof rawExp === 'object'
+          ? typeof rawExp.toMillis === 'function'
+            ? rawExp.toMillis()
+            : typeof rawExp.seconds === 'number'
+              ? rawExp.seconds * 1000
+              : null
+          : invite.expiresAtIso
+            ? Date.parse(invite.expiresAtIso)
+            : null;
+      if (expMs !== null && Number.isFinite(expMs) && Date.now() >= expMs) {
+        return {
+          ok: false,
+          message: `Invite ${code} has expired. Ask the Business Owner to send a fresh invite email.`,
+        };
       }
 
       const wb = writeBatch(db);
@@ -454,28 +804,50 @@ function ChemistPosApp() {
     }
   };
 
-  // 2. Auth State & Staff Profile Provisioning
+  // 2. Auth State & Staff Profile Provisioning (Zero-Logout & Zero-Flash on Refresh)
   useEffect(() => {
+    let mounted = true;
     let unsubStaff: (() => void) | null = null;
+
+    void auth.authStateReady().then(() => {
+      if (mounted) {
+        setAuthChecked(true);
+      }
+    });
+
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (!mounted) return;
       if (unsubStaff) {
         unsubStaff();
         unsubStaff = null;
       }
       setFirebaseUser(user);
       if (!user) {
+        clearSheetsAccessToken();
         setStaffProfile(null);
+        const activeCached = !signedOutExplicitlyRef.current ? getActiveBootStaffSession() : null;
+        if (activeCached) {
+          setOfflineStaffProfile((prev) => (prev?.uid === activeCached.uid ? prev : activeCached));
+        } else {
+          setOfflineStaffProfile(null);
+        }
         setAuthLoading(false);
+        setAuthChecked(true);
         return;
       }
 
       if (!user.emailVerified) {
         setStaffProfile(null);
         setAuthLoading(false);
+        setAuthChecked(true);
         return;
       }
 
-      setAuthLoading(true);
+      signedOutExplicitlyRef.current = false;
+      setSignedOutExplicitly(false);
+      if (!getActiveBootStaffSession()) {
+        setAuthLoading(true);
+      }
       const staffRef = doc(db, 'staff', user.uid);
       try {
         const snap = await getDoc(staffRef);
@@ -500,6 +872,7 @@ function ChemistPosApp() {
                 user.displayName || user.email?.split('@')[0] || 'Staff Member',
                 BLUEPRINT_LIMITS.displayNameMax
               ),
+              photoUrl: sanitizeProductPhotoUrl(user.photoURL || ''),
               role: isOwner ? 'admin' : 'cashier',
               active: isOwner,
               ppbLicense: '',
@@ -522,181 +895,208 @@ function ChemistPosApp() {
           await claimStaffInvite(user, pendingCode, true);
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `staff/${user.uid}`);
+        if (isNetworkOrOfflineError(err)) {
+          const cached = getValidOfflineAuthCache();
+          if (cached && !cached.cache.loggedOutAt && cached.cache.staff.uid === user.uid) {
+            setOfflineStaffProfile(cached.cache.staff);
+          }
+          setAuthLoading(false);
+          setAuthChecked(true);
+          updateConnectionStatus(true, 'Device offline — running on cached local session.');
+        } else {
+          handleFirestoreError(err, OperationType.WRITE, `staff/${user.uid}`);
+        }
       }
 
       unsubStaff = onSnapshot(
         staffRef,
         (docSnap) => {
+          if (!docSnap.metadata.fromCache && wasOfflineRef.current) {
+            updateConnectionStatus(false);
+          }
           if (docSnap.exists()) {
-            setStaffProfile({ id: docSnap.id, ...(docSnap.data() as Omit<StaffMember, 'id'>) });
-          } else {
+            setStaffProfile({
+              id: docSnap.id,
+              ...(docSnap.data({ serverTimestamps: 'estimate' }) as Omit<StaffMember, 'id'>),
+            });
+          } else if (!docSnap.metadata.fromCache) {
             setStaffProfile(null);
           }
           setAuthLoading(false);
+          setAuthChecked(true);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `staff/${user.uid}`)
+        (err) => {
+          if (isNetworkOrOfflineError(err)) {
+            const cached = getValidOfflineAuthCache();
+            if (cached && !cached.cache.loggedOutAt && cached.cache.staff.uid === user.uid) {
+              setOfflineStaffProfile(cached.cache.staff);
+            }
+            setAuthLoading(false);
+            setAuthChecked(true);
+            updateConnectionStatus(true, 'Device offline — running on cached local session.');
+            return;
+          }
+          handleFirestoreError(err, OperationType.GET, `staff/${user.uid}`);
+        }
       );
     });
 
     return () => {
+      mounted = false;
       unsubAuth();
       if (unsubStaff) unsubStaff();
     };
-  }, [initialUrlParams.inviteCode]);
+  }, [initialUrlParams.inviteCode, setOfflineStaffProfile, updateConnectionStatus]);
 
-  // 3. Cache active staff profile & persist local snapshot for fast offline access
-  const activeStaff = staffProfile?.active ? staffProfile : offlineStaffProfile;
+  // 3. Cache active staff profile & persist local snapshot for fast offline & refresh boot
+  const fallbackCachedStaff = signedOutExplicitly
+    ? null
+    : offlineStaffProfile || bootBundle.cachedStaff;
+  const activeStaff = staffProfile
+    ? staffProfile.active
+      ? staffProfile
+      : null
+    : fallbackCachedStaff;
 
   useEffect(() => {
     if (staffProfile?.active) {
       saveActiveStaffCache(staffProfile);
-      setOfflineStaffProfile(null);
+      setOfflineStaffProfile((prev) =>
+        prev?.uid === staffProfile.uid &&
+        prev.displayName === staffProfile.displayName &&
+        prev.photoUrl === staffProfile.photoUrl &&
+        prev.role === staffProfile.role &&
+        prev.branchId === staffProfile.branchId
+          ? prev
+          : staffProfile
+      );
     }
-  }, [staffProfile]);
+  }, [staffProfile, setOfflineStaffProfile]);
 
   useEffect(() => {
-    if (activeStaff?.active && !dataLoading) {
-      saveOfflineSnapshot({
-        settings,
-        products,
-        batches,
-        patients,
-        prescriptions,
-        sales,
-        shifts,
-        expenses,
-        dailyClosures,
-      });
+    if (activeStaff?.active && !dataLoading && hydratedBusinessRef.current === activeBusinessId) {
+      saveOfflineSnapshot(
+        {
+          settings: rawSettings,
+          products: rawProducts,
+          batches: rawBatches,
+          patients: rawPatients,
+          prescriptions: rawPrescriptions,
+          sales: rawSales,
+          shifts: rawShifts,
+          expenses: rawExpenses,
+          dailyClosures: rawDailyClosures,
+          suppliers: rawSuppliers,
+          purchaseOrders: rawPurchaseOrders,
+          supplierPayments: rawSupplierPayments,
+          adjustments: rawAdjustments,
+          branches,
+          subscription,
+          billingSnapshot,
+        },
+        activeBusinessId
+      );
     }
   }, [
+    activeBusinessId,
     activeStaff?.active,
     dataLoading,
-    settings,
-    products,
-    batches,
-    patients,
-    prescriptions,
-    sales,
-    shifts,
-    expenses,
-    dailyClosures,
+    rawSettings,
+    rawProducts,
+    rawBatches,
+    rawPatients,
+    rawPrescriptions,
+    rawSales,
+    rawShifts,
+    rawExpenses,
+    rawDailyClosures,
+    rawSuppliers,
+    rawPurchaseOrders,
+    rawSupplierPayments,
+    rawAdjustments,
+    branches,
+    subscription,
+    billingSnapshot,
   ]);
 
-  const hydrateOfflineCachedState = useCallback(() => {
-    const snapshot = loadOfflineSnapshot();
-    const pendingQueue = getOfflineQueue();
-
-    if (snapshot) {
-      let nextShifts = [...snapshot.shifts];
-      let nextBatches = [...snapshot.batches];
-      let nextSales = [...snapshot.sales];
-      let nextPrescriptions = [...snapshot.prescriptions];
-
-      for (const op of pendingQueue) {
-        if (op.type === 'shift_open') {
-          if (!nextShifts.some((s) => s.id === op.shiftId)) {
-            nextShifts = [
-              {
-                id: op.shiftId,
-                staffUid: op.staffUid,
-                staffName: op.staffName,
-                openingFloat: op.openingFloat,
-                expectedCash: op.openingFloat,
-                cashSales: 0,
-                mpesaSales: 0,
-                cardSales: 0,
-                insuranceSales: 0,
-                salesCount: 0,
-                status: 'open',
-                openedAt: op.createdAtIso,
-                updatedAt: op.createdAtIso,
-              },
-              ...nextShifts,
-            ];
-          }
-        } else if (op.type === 'sale') {
-          if (!nextSales.some((s) => s.id === op.saleId)) {
-            nextSales = [
-              {
-                id: op.saleId,
-                receiptNumber: op.receiptNumber,
-                shiftId: op.shiftId,
-                cashierUid: op.cashierUid,
-                cashierName: op.cashierName,
-                patientId: op.patientId,
-                patientName: op.patientName,
-                rxId: op.rxId,
-                items: op.items,
-                subtotal: op.subtotal,
-                discountTotal: op.discountTotal,
-                vatTotal: op.vatTotal,
-                exemptTotal: op.exemptTotal,
-                grandTotal: op.grandTotal,
-                payments: op.payments,
-                status: 'completed',
-                createdAt: op.createdAtIso,
-                updatedAt: op.createdAtIso,
-              },
-              ...nextSales,
-            ];
-            nextBatches = nextBatches.map((b) => {
-              const ded = op.batchDeductions.find((d) => d.batchId === b.id);
-              return ded ? { ...b, qtyRemaining: ded.newQtyRemaining } : b;
-            });
-            nextShifts = nextShifts.map((s) =>
-              s.id === op.shiftId
-                ? {
-                    ...s,
-                    expectedCash: Number((s.expectedCash + op.addCash).toFixed(2)),
-                    cashSales: Number((s.cashSales + op.addCash).toFixed(2)),
-                    mpesaSales: Number((s.mpesaSales + op.addMpesa).toFixed(2)),
-                    cardSales: Number((s.cardSales + op.addCard).toFixed(2)),
-                    insuranceSales: Number((s.insuranceSales + op.addInsurance).toFixed(2)),
-                    salesCount: s.salesCount + 1,
-                  }
-                : s
-            );
-            if (op.rxId) {
-              nextPrescriptions = nextPrescriptions.map((r) =>
-                r.id === op.rxId ? { ...r, status: 'dispensed', saleId: op.saleId } : r
-              );
-            }
-          }
-        }
+  const hydrateOfflineCachedState = useCallback(
+    (
+      targetBusinessId: string = activeBusinessId,
+      fallbackMeta?: { name?: string; industryId?: StoreSettings['industryId'] }
+    ) => {
+      const snapshot = loadOfflineSnapshot(targetBusinessId);
+      const fallbackSettings: StoreSettings = {
+        ...DEFAULT_SETTINGS,
+        ...(fallbackMeta?.name ? { pharmacyName: fallbackMeta.name } : {}),
+        ...(fallbackMeta?.industryId ? { industryId: fallbackMeta.industryId } : {}),
+      };
+      if (snapshot) {
+        setRawSettings(snapshot.settings || fallbackSettings);
+        setRawProducts(snapshot.products || []);
+        setRawBatches(snapshot.batches || []);
+        setRawPatients(snapshot.patients || []);
+        setRawPrescriptions(snapshot.prescriptions || []);
+        setRawSales(snapshot.sales || []);
+        setRawShifts(snapshot.shifts || []);
+        setRawExpenses(snapshot.expenses || []);
+        setRawDailyClosures(snapshot.dailyClosures || []);
+        setRawSuppliers(snapshot.suppliers || []);
+        setRawPurchaseOrders(snapshot.purchaseOrders || []);
+        setRawSupplierPayments(snapshot.supplierPayments || []);
+        setRawAdjustments(snapshot.adjustments || []);
+        setBranches(snapshot.branches || []);
+        setSubscription(snapshot.subscription ?? null);
+        setBillingSnapshot(snapshot.billingSnapshot ?? null);
+        setDataLoading(false);
+      } else {
+        setRawSettings(fallbackSettings);
+        setRawProducts([]);
+        setRawBatches([]);
+        setRawPatients([]);
+        setRawPrescriptions([]);
+        setRawSales([]);
+        setRawShifts([]);
+        setRawExpenses([]);
+        setRawDailyClosures([]);
+        setRawSuppliers([]);
+        setRawPurchaseOrders([]);
+        setRawSupplierPayments([]);
+        setRawAdjustments([]);
+        setBranches([]);
+        setSubscription(null);
+        setBillingSnapshot(null);
+        setDataLoading(!isOffline && Boolean(staffProfile?.active));
       }
-
-      setSettings(snapshot.settings || DEFAULT_SETTINGS);
-      setProducts(snapshot.products || []);
-      setBatches(nextBatches);
-      setPatients(snapshot.patients || []);
-      setPrescriptions(nextPrescriptions);
-      setSales(nextSales);
-      setShifts(nextShifts);
-      setExpenses(snapshot.expenses || []);
-      setDailyClosures(snapshot.dailyClosures || []);
-    }
-
-    setDataLoading(false);
-  }, []);
+      setOfflineQueue(getOfflineQueue(targetBusinessId));
+      hydratedBusinessRef.current = targetBusinessId;
+      void hydrateOfflineQueueFromIdb(targetBusinessId).then((idbQueue) => {
+        if (hydratedBusinessRef.current === targetBusinessId && idbQueue.length > 0) {
+          setOfflineQueue(idbQueue);
+        }
+      });
+      if (!snapshot) {
+        void hydrateOfflineSnapshotFromIdb(targetBusinessId).then((idbSnap) => {
+          if (idbSnap && hydratedBusinessRef.current === targetBusinessId) {
+            hydrateOfflineCachedState(targetBusinessId);
+          }
+        });
+      }
+      return Boolean(snapshot);
+    },
+    [activeBusinessId, isOffline, staffProfile?.active]
+  );
 
   const handleOfflineCachedLogin = useCallback(
     (cachedStaff: StaffMember) => {
-      offlineHydratedRef.current = true;
+      signedOutExplicitlyRef.current = false;
+      setSignedOutExplicitly(false);
+      saveActiveStaffCache(cachedStaff);
       setOfflineStaffProfile(cachedStaff);
-      hydrateOfflineCachedState();
-      notify(`Signed in offline as ${cachedStaff.displayName} (cached 3h session).`, 'info');
+      hydrateOfflineCachedState(activeBusinessId);
+      notify(`Signed in offline as ${cachedStaff.displayName} (cached 7-day session).`, 'info');
     },
-    [hydrateOfflineCachedState, notify, setOfflineStaffProfile]
+    [activeBusinessId, hydrateOfflineCachedState, notify, setOfflineStaffProfile]
   );
-
-  // Resume offline cached snapshot cleanly if user refreshes while offline
-  useEffect(() => {
-    if (offlineStaffProfile && !staffProfile && !offlineHydratedRef.current) {
-      offlineHydratedRef.current = true;
-      hydrateOfflineCachedState();
-    }
-  }, [offlineStaffProfile, staffProfile, hydrateOfflineCachedState]);
 
   // Save and restore window scroll position across refreshes
   useEffect(() => {
@@ -734,253 +1134,118 @@ function ChemistPosApp() {
     };
   }, [activeStaff?.active, dataLoading]);
 
-  // 4. Attach Real-Time Firestore Listeners only when Online Staff Account is Active
+  // 4a. Root Platform Listeners (Businesses Directory, Pricing Config, Staff, M-Pesa Config)
   useEffect(() => {
-    if (!staffProfile?.active) {
-      if (!offlineStaffProfile) {
-        setDataLoading(false);
-      }
-      return;
-    }
+    if (!staffProfile?.active) return;
 
-    setDataLoading(true);
     const unsubs: Array<() => void> = [];
+    const onRootListenerError = (opType: OperationType, path: string) => (err: unknown) => {
+      if (isNetworkOrOfflineError(err)) {
+        updateConnectionStatus(true, 'Connection interrupted — running on cached offline data.');
+        return;
+      }
+      handleFirestoreError(err, opType, path);
+    };
 
-    // Store settings
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'settings', 'store'),
-        (snap) => {
-          if (snap.exists()) {
-            setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as Partial<StoreSettings>) });
-          }
-        },
-        (err) => handleFirestoreError(err, OperationType.GET, 'settings/store')
-      )
-    );
-
-    // Subscription status (Lifetime Pro for bootstrap owner, 7-day free trial for other admins)
     const isBootstrapOwner =
-      staffProfile.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+      staffProfile.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+      staffProfile.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+
+    const businessesQuery = isBootstrapOwner
+      ? query(collection(db, 'businesses'), limit(250))
+      : query(
+          collection(db, 'businesses'),
+          where('ownerUid', '==', staffProfile.uid),
+          limit(100)
+        );
 
     unsubs.push(
       onSnapshot(
-        doc(db, 'subscriptions', 'current'),
+        businessesQuery,
         (snap) => {
-          const existing = snap.exists() ? (snap.data() as SubscriptionPlan) : null;
-          if (isBootstrapOwner) {
-            const alreadyLifetimePro =
-              existing?.plan === 'pro' &&
-              existing?.status === 'active' &&
-              existing?.lastPaymentRef === 'LIFETIME-PRO-OWNER';
-
-            if (!alreadyLifetimePro && !isOffline && !autoTrialStartedRef.current) {
-              autoTrialStartedRef.current = true;
-              const lifetimePayload: SubscriptionPlan = {
-                plan: 'pro',
-                monthlyPriceKes: 20000,
-                status: 'active',
-                billingEmail: BOOTSTRAP_ADMIN_EMAIL,
-                mpesaPhone: existing?.mpesaPhone || '',
-                lastPaymentRef: 'LIFETIME-PRO-OWNER',
-                nextBillingDate: '2099-12-31',
-                updatedByUid: staffProfile.uid,
-                updatedAt: new Date().toISOString(),
-              };
-              setSubscription(lifetimePayload);
-              void setDoc(doc(db, 'subscriptions', 'current'), {
-                plan: 'pro',
-                monthlyPriceKes: 20000,
-                status: 'active',
-                billingEmail: BOOTSTRAP_ADMIN_EMAIL,
-                mpesaPhone: existing?.mpesaPhone || '',
-                lastPaymentRef: 'LIFETIME-PRO-OWNER',
-                nextBillingDate: '2099-12-31',
-                updatedByUid: staffProfile.uid,
-                updatedAt: serverTimestamp(),
-              }).catch(() => {
-                autoTrialStartedRef.current = false;
-              });
-              return;
-            }
+          if (!snap.metadata.fromCache && wasOfflineRef.current) {
+            updateConnectionStatus(false);
           }
-
-          if (existing) {
-            setSubscription(existing);
-          } else {
-            setSubscription(null);
-            if (staffProfile.role === 'admin' && !isOffline && !autoTrialStartedRef.current) {
-              autoTrialStartedRef.current = true;
-              const trialEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-              void setDoc(doc(db, 'subscriptions', 'current'), {
-                plan: 'trial',
-                monthlyPriceKes: 0,
-                status: 'trialing',
-                billingEmail: staffProfile.email,
-                mpesaPhone: '',
-                lastPaymentRef: 'TRIAL-7DAY',
-                nextBillingDate: trialEnd,
-                updatedByUid: staffProfile.uid,
-                updatedAt: serverTimestamp(),
-              }).catch(() => {
-                autoTrialStartedRef.current = false;
-              });
-            }
-          }
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data({ serverTimestamps: 'estimate' }) as Omit<BusinessAccount, 'id'>),
+          }));
+          setBusinessesDocs(list);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'subscriptions/current')
+        onRootListenerError(OperationType.LIST, 'businesses')
       )
     );
 
-    // Per-user M-Pesa Daraja config (strictly blank unless user configures it)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformConfig', 'pricing'),
+        (snap) => {
+          if (!snap.metadata.fromCache && wasOfflineRef.current) {
+            updateConnectionStatus(false);
+          }
+          if (snap.exists()) {
+            setPricingConfig({
+              ...DEFAULT_PLATFORM_PRICING,
+              ...(snap.data({ serverTimestamps: 'estimate' }) as Partial<PlatformPricingConfig>),
+            });
+          }
+        },
+        onRootListenerError(OperationType.GET, 'platformConfig/pricing')
+      )
+    );
+
     unsubs.push(
       onSnapshot(
         doc(db, 'mpesaConfigs', staffProfile.uid),
         (snap) => {
           if (snap.exists()) {
-            setMpesaConfig(snap.data() as MpesaDarajaConfig);
+            setMpesaConfig(snap.data({ serverTimestamps: 'estimate' }) as MpesaDarajaConfig);
           } else {
             setMpesaConfig(null);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `mpesaConfigs/${staffProfile.uid}`)
-      )
-    );
-
-    // Core Cashier+ Collections
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'products'), orderBy('brandName')),
-        (snap) => {
-          setProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) })));
-          setDataLoading(false);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'products')
+        onRootListenerError(OperationType.GET, `mpesaConfigs/${staffProfile.uid}`)
       )
     );
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'batches'),
+        doc(db, 'etimsConfigs', staffProfile.uid),
         (snap) => {
-          setBatches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBatch, 'id'>) })));
+          if (snap.exists()) {
+            setEtimsConfig(snap.data({ serverTimestamps: 'estimate' }) as EtimsConfig);
+          } else {
+            setEtimsConfig(null);
+          }
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'batches')
+        onRootListenerError(OperationType.GET, `etimsConfigs/${staffProfile.uid}`)
       )
     );
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'patients'), orderBy('fullName')),
-        (snap) => {
-          setPatients(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Patient, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'patients')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'prescriptions'), orderBy('createdAt', 'desc')),
-        (snap) => {
-          setPrescriptions(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Prescription, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'prescriptions')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'sales'), orderBy('createdAt', 'desc')),
-        (snap) => {
-          setSales(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Sale, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'sales')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'shifts'), orderBy('openedAt', 'desc')),
-        (snap) => {
-          setShifts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Shift, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'shifts')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'expenses'), orderBy('createdAt', 'desc')),
-        (snap) => {
-          setExpenses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Expense, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'expenses')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'dailyClosures'), orderBy('closedAt', 'desc')),
-        (snap) => {
-          setDailyClosures(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DailyClosure, 'id'>) })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'dailyClosures')
-      )
-    );
-
-    // Pharmacist & Admin Collections
-    if (staffProfile.role === 'pharmacist' || staffProfile.role === 'admin') {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'suppliers'), orderBy('name')),
-          (snap) => {
-            setSuppliers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Supplier, 'id'>) })));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'suppliers')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'purchaseOrders'), orderBy('createdAt', 'desc')),
-          (snap) => {
-            setPurchaseOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseOrder, 'id'>) })));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'purchaseOrders')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'stockAdjustments'), orderBy('createdAt', 'desc')),
-          (snap) => {
-            setAdjustments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StockAdjustment, 'id'>) })));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'stockAdjustments')
-        )
-      );
-    }
-
-    // Admin-only Staff Directory, Invites & Billing Invoices
     if (staffProfile.role === 'admin' || isBootstrapOwner) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'staff'),
+          query(collection(db, 'staff'), limit(200)),
           (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) }));
+            const list = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StaffMember, 'id'>),
+            }));
             list.sort((a, b) => a.email.localeCompare(b.email));
             setStaffList(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'staff')
+          onRootListenerError(OperationType.LIST, 'staff')
         )
       );
 
       unsubs.push(
         onSnapshot(
-          collection(db, 'staffInvites'),
+          query(collection(db, 'staffInvites'), limit(100)),
           (snap) => {
-            const invites = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) }));
+            const invites = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StaffInvite, 'id'>),
+            }));
             invites.sort(
               (a, b) =>
                 (parseTimestamp(b.createdAt)?.getTime() || 0) -
@@ -988,23 +1253,871 @@ function ChemistPosApp() {
             );
             setStaffInvites(invites);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'staffInvites')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'billingInvoices'), orderBy('createdAt', 'desc')),
-          (snap) => {
-            setBillingInvoices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BillingInvoice, 'id'>) })));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'billingInvoices')
+          onRootListenerError(OperationType.LIST, 'staffInvites')
         )
       );
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [staffProfile?.uid, staffProfile?.active, staffProfile?.role]);
+  }, [staffProfile?.uid, staffProfile?.active, staffProfile?.role, staffProfile?.email, updateConnectionStatus]);
+
+  // 4a-bis. Fetch backend universal pricing config when online without tearing down Firestore listeners
+  useEffect(() => {
+    if (!staffProfile?.active || isOffline) return;
+    let active = true;
+    void fetchPlatformPricingApi()
+      .then((res) => {
+        if (active && res?.pricingConfig) {
+          setPricingConfig(res.pricingConfig);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [staffProfile?.active, isOffline]);
+
+  // 4b. Attach Tenant-Scoped Real-Time Firestore Listeners for Active Business Workspace
+  useEffect(() => {
+    if (!staffProfile?.active) {
+      if (!fallbackCachedStaff) {
+        setDataLoading(false);
+      }
+      return;
+    }
+
+    const hasLocalForTarget = Boolean(loadOfflineSnapshot(activeBusinessId));
+    if (!hasLocalForTarget) {
+      setDataLoading(true);
+    }
+    hydratedBusinessRef.current = activeBusinessId;
+
+    const unsubs: Array<() => void> = [];
+    const scopePrefix = isRootLegacyBusiness(activeBusinessId) ? '' : `businesses/${activeBusinessId}/`;
+    const onListenerError = (opType: OperationType, path: string) => (err: unknown) => {
+      if (isNetworkOrOfflineError(err)) {
+        updateConnectionStatus(true, 'Connection interrupted — running on cached offline data.');
+        setDataLoading(false);
+        return;
+      }
+      handleFirestoreError(err, opType, `${scopePrefix}${path}`);
+    };
+
+    // Store settings
+    unsubs.push(
+      onSnapshot(
+        scopedDoc(db, 'settings', 'store', activeBusinessId),
+        (snap) => {
+          if (snap.exists()) {
+            setRawSettings({
+              ...DEFAULT_SETTINGS,
+              ...(snap.data({ serverTimestamps: 'estimate' }) as Partial<StoreSettings>),
+            });
+          } else {
+            const matchedBiz = businessesDocs.find((b) => b.id === activeBusinessId);
+            setRawSettings({
+              ...DEFAULT_SETTINGS,
+              ...(matchedBiz
+                ? {
+                    pharmacyName: matchedBiz.name,
+                    industryId: matchedBiz.industryId,
+                    branchName: matchedBiz.mainBranchName || 'Main Branch',
+                    phone: matchedBiz.phone || DEFAULT_SETTINGS.phone,
+                    address: matchedBiz.address || DEFAULT_SETTINGS.address,
+                  }
+                : {}),
+            });
+          }
+        },
+        onListenerError(OperationType.GET, 'settings/store')
+      )
+    );
+
+    // Insight Online subscription & public slug (independent KSh 3,000/mo per parent business)
+    unsubs.push(
+      onSnapshot(
+        scopedDoc(db, 'onlineSubscriptions', 'current', activeBusinessId),
+        (snap) => {
+          setOnlineSubscription(snap.exists() ? (snap.data() as OnlineSubscription) : null);
+        },
+        () => setOnlineSubscription(null)
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        scopedDoc(db, 'onlineStorefront', 'config', activeBusinessId),
+        (snap) => {
+          setOnlineStoreSlug(snap.exists() ? String(snap.data()?.slug || '') : '');
+        },
+        () => setOnlineStoreSlug('')
+      )
+    );
+
+    const isBootstrapOwner =
+      staffProfile.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+      staffProfile.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+
+    unsubs.push(
+      onSnapshot(
+        scopedDoc(db, 'subscriptions', 'current', activeBusinessId),
+        (snap) => {
+          const existing = snap.exists()
+            ? (snap.data({ serverTimestamps: 'estimate' }) as SubscriptionPlan)
+            : null;
+          if (existing) {
+            const activeCfg = pricingConfigRef.current;
+            const normalizedPlan = normalizePlanId(existing.plan);
+            const billingCycle = normalizeBillingCycle(existing.billingCycle);
+            const rawExpiry = String(existing.expiryDate || existing.nextBillingDate || '');
+            const safeExpiry = rawExpiry && !rawExpiry.startsWith('2099-') ? rawExpiry : undefined;
+            const daysRemaining = computeDaysRemaining(safeExpiry);
+            const graceDays = Number(existing.gracePeriodDays ?? activeCfg.gracePeriodDays ?? 0);
+            const computedStatus = computeSubscriptionStatus({
+              expiryDate: safeExpiry,
+              status: existing.status,
+              gracePeriodDays: graceDays,
+              suspended: Boolean(existing.suspended),
+            });
+            setSubscription({
+              ...existing,
+              plan: normalizedPlan,
+              billingCycle,
+              monthlyPriceKes: getPlanCyclePriceKes(normalizedPlan, 'monthly', activeCfg),
+              cyclePriceKes:
+                existing.cyclePriceKes ||
+                getPlanCyclePriceKes(normalizedPlan, billingCycle, activeCfg),
+              status: computedStatus,
+              suspended: Boolean(existing.suspended),
+              gracePeriodDays: graceDays,
+              expiryDate: safeExpiry,
+              nextBillingDate: safeExpiry || existing.nextBillingDate,
+              daysRemaining,
+              reminderStage: getExpiryNotificationStage({
+                expiryDate: safeExpiry,
+                status: computedStatus,
+                gracePeriodDays: graceDays,
+                suspended: Boolean(existing.suspended),
+              }),
+            });
+          } else {
+            setSubscription(null);
+          }
+        },
+        onListenerError(OperationType.GET, 'subscriptions/current')
+      )
+    );
+
+    // Core Cashier+ Collections (scoped to activeBusinessId & bounded for high-traffic scale)
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'products', activeBusinessId), orderBy('brandName'), limit(1500)),
+        (snap) => {
+          if (!snap.metadata.fromCache && wasOfflineRef.current) {
+            updateConnectionStatus(false);
+          }
+          setRawProducts(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Product, 'id'>),
+            }))
+          );
+          setDataLoading(false);
+        },
+        onListenerError(OperationType.LIST, 'products')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'batches', activeBusinessId), limit(2000)),
+        (snap) => {
+          setRawBatches(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<InventoryBatch, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'batches')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'patients', activeBusinessId), orderBy('fullName'), limit(1000)),
+        (snap) => {
+          setRawPatients(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Patient, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'patients')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'prescriptions', activeBusinessId), orderBy('createdAt', 'desc'), limit(300)),
+        (snap) => {
+          setRawPrescriptions(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Prescription, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'prescriptions')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'sales', activeBusinessId), orderBy('createdAt', 'desc'), limit(500)),
+        (snap) => {
+          setRawSales(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Sale, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'sales')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'shifts', activeBusinessId), orderBy('openedAt', 'desc'), limit(120)),
+        (snap) => {
+          setRawShifts(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Shift, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'shifts')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'expenses', activeBusinessId), orderBy('createdAt', 'desc'), limit(300)),
+        (snap) => {
+          setRawExpenses(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Expense, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'expenses')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'dailyClosures', activeBusinessId), orderBy('closedAt', 'desc'), limit(120)),
+        (snap) => {
+          setRawDailyClosures(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<DailyClosure, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'dailyClosures')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'branches', activeBusinessId), orderBy('name'), limit(100)),
+        (snap) => {
+          setBranches(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Branch, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'branches')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'mpesaTransactions', activeBusinessId), orderBy('createdAt', 'desc'), limit(200)),
+        (snap) => {
+          setMpesaTransactions(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<MpesaTransaction, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'mpesaTransactions')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(scopedCollection(db, 'notifications', activeBusinessId), orderBy('createdAt', 'desc'), limit(100)),
+        (snap) => {
+          setNotifications(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<NotificationRecord, 'id'>),
+            }))
+          );
+        },
+        onListenerError(OperationType.LIST, 'notifications')
+      )
+    );
+
+    // Pharmacist & Admin Collections
+    if (staffProfile.role === 'pharmacist' || staffProfile.role === 'admin') {
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'suppliers', activeBusinessId), orderBy('name'), limit(300)),
+          (snap) => {
+            setRawSuppliers(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<Supplier, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'suppliers')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'purchaseOrders', activeBusinessId), orderBy('createdAt', 'desc'), limit(200)),
+          (snap) => {
+            setRawPurchaseOrders(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PurchaseOrder, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'purchaseOrders')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'supplierPayments', activeBusinessId), orderBy('createdAt', 'desc'), limit(200)),
+          (snap) => {
+            setRawSupplierPayments(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<SupplierPayment, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'supplierPayments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'stockAdjustments', activeBusinessId), orderBy('createdAt', 'desc'), limit(300)),
+          (snap) => {
+            setRawAdjustments(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StockAdjustment, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'stockAdjustments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'branchTransfers', activeBusinessId), orderBy('createdAt', 'desc'), limit(200)),
+          (snap) => {
+            setBranchTransfers(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<BranchTransfer, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'branchTransfers')
+        )
+      );
+    }
+
+    // Admin-only Scoped Billing Invoices & Audit Logs
+    if (staffProfile.role === 'admin' || isBootstrapOwner) {
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'billingInvoices', activeBusinessId), orderBy('createdAt', 'desc'), limit(100)),
+          (snap) => {
+            setBillingInvoices(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<BillingInvoice, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'billingInvoices')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(scopedCollection(db, 'auditLogs', activeBusinessId), orderBy('createdAt', 'desc'), limit(200)),
+          (snap) => {
+            setAuditLogs(
+              snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<AuditLogEntry, 'id'>),
+              }))
+            );
+          },
+          onListenerError(OperationType.LIST, 'auditLogs')
+        )
+      );
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [
+    staffProfile?.uid,
+    staffProfile?.active,
+    staffProfile?.role,
+    staffProfile?.email,
+    activeBusinessId,
+    updateConnectionStatus,
+  ]);
+
+  // 3b. Weighted-Average Price History Listener (scoped strictly to General Retail, Hardware, Beauty, and Restaurant)
+  const usesWeightedPricing = supportsWeightedAvgInventoryPricing(rawSettings.industryId);
+  useEffect(() => {
+    if (!staffProfile?.active || !usesWeightedPricing || !activeBusinessId) {
+      setPriceHistory([]);
+      return;
+    }
+    const q = query(
+      scopedCollection(db, 'priceHistory', activeBusinessId),
+      orderBy('createdAt', 'desc'),
+      limit(500)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setPriceHistory(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PriceHistoryEntry, 'id'>),
+          }))
+        );
+      },
+      (err) => {
+        if (!isNetworkOrOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'priceHistory');
+        }
+      }
+    );
+    return () => unsub();
+  }, [staffProfile?.uid, staffProfile?.active, activeBusinessId, usesWeightedPricing]);
+
+  // Enforce assigned branch for cashiers; normalize branch directory
+  const availableBranches = useMemo(() => {
+    const mainLabel = settings.branchName || 'Main Branch';
+    const hasMain = branches.some((b) => b.id === MAIN_BRANCH_ID || b.isMainBranch);
+    const list: Array<{ id: string; name: string; code: string; address?: string; active: boolean }> = hasMain
+      ? branches.map((b) => ({ id: b.id, name: b.name, code: b.code, address: b.address, active: b.active }))
+      : [{ id: MAIN_BRANCH_ID, name: mainLabel, code: 'MAIN', active: true }, ...branches];
+    return list.filter((b) => b.active);
+  }, [branches, settings.branchName]);
+
+  const applyServerBillingSnapshot = useCallback(
+    async (snapshot: TenantBillingSnapshot, mirrorToFirestore = false) => {
+      setBillingSnapshot(snapshot);
+      if (snapshot.pricingConfig) {
+        setPricingConfig(snapshot.pricingConfig);
+      }
+      const activeCfg = snapshot.pricingConfig || pricingConfig;
+      const t = snapshot.tenant;
+      const cycle = normalizeBillingCycle(t.billingCycle);
+      const cyclePrice =
+        t.cyclePriceKes || getPlanCyclePriceKes(t.plan, cycle, activeCfg);
+      const graceDays = Number(activeCfg.gracePeriodDays || 0);
+      const nextSub: SubscriptionPlan = {
+        plan: t.plan,
+        monthlyPriceKes: getPlanCyclePriceKes(t.plan, 'monthly', activeCfg),
+        cyclePriceKes: cyclePrice,
+        billingCycle: cycle,
+        status: t.status,
+        suspended: Boolean(t.suspended),
+        gracePeriodDays: graceDays,
+        billingEmail: t.ownerEmail,
+        mpesaPhone: t.phone || '',
+        lastPaymentRef: t.lastPaymentRef || '',
+        startDate: t.startDate,
+        expiryDate: t.expiryDate,
+        nextBillingDate: t.expiryDate,
+        daysRemaining: t.daysRemaining,
+        reminderStage: snapshot.reminderStage,
+        updatedByUid: activeStaff?.uid,
+        updatedAt: t.updatedAt,
+      };
+      setSubscription(nextSub);
+
+      if (
+        mirrorToFirestore &&
+        !isOffline &&
+        staffProfile?.active &&
+        (staffProfile.role === 'admin' ||
+          staffProfile.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase())
+      ) {
+        try {
+          await setDoc(scopedDoc(db, 'subscriptions', 'current', activeBusinessId), {
+            plan: t.plan,
+            monthlyPriceKes: getPlanCyclePriceKes(t.plan, 'monthly', activeCfg),
+            cyclePriceKes: cyclePrice,
+            billingCycle: cycle,
+            status: t.status,
+            suspended: Boolean(t.suspended),
+            gracePeriodDays: graceDays,
+            billingEmail: sanitizeString(t.ownerEmail, BLUEPRINT_LIMITS.emailMax),
+            mpesaPhone: sanitizeString(t.phone || '', BLUEPRINT_LIMITS.phoneMax),
+            lastPaymentRef: sanitizeString(t.lastPaymentRef || '', 120),
+            startDate: t.startDate,
+            expiryDate: t.expiryDate,
+            nextBillingDate: t.expiryDate,
+            updatedByUid: staffProfile.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-blocking Firestore mirror sync
+        }
+      }
+    },
+    [
+      activeBusinessId,
+      activeStaff?.uid,
+      isOffline,
+      pricingConfig,
+      staffProfile?.active,
+      staffProfile?.email,
+      staffProfile?.role,
+    ]
+  );
+
+  // Sync authoritative multi-cycle subscription ledger from backend on sign-in or workspace switch
+  useEffect(() => {
+    if (!firebaseUser || !staffProfile?.active || isOffline) return;
+    const matchedBiz = businessesDocs.find((b) => b.id === activeBusinessId);
+    const activeIndustryId = settings.industryId || matchedBiz?.industryId || 'pharmacy';
+    const tenantKey = isRootLegacyBusiness(activeBusinessId)
+      ? undefined
+      : `biz_${activeBusinessId}`;
+    const syncKey = `${firebaseUser.uid}_${activeBusinessId}_${settings.pharmacyName}_${activeIndustryId}`;
+    if (subscriptionSyncedKeyRef.current === syncKey) return;
+    subscriptionSyncedKeyRef.current = syncKey;
+
+    let cancelled = false;
+    void syncTenantSubscriptionApi({
+      tenantId: tenantKey,
+      pharmacyName: settings.pharmacyName,
+      industryId: activeIndustryId,
+      billingCycle: subscription?.billingCycle,
+      phone: settings.phone,
+      legacySubscription: subscription
+        ? {
+            plan: subscription.plan,
+            billingCycle: subscription.billingCycle,
+            status: subscription.status,
+            startDate: subscription.startDate,
+            expiryDate: subscription.expiryDate,
+            nextBillingDate: subscription.nextBillingDate,
+            lastPaymentRef: subscription.lastPaymentRef,
+          }
+        : undefined,
+    })
+      .then((snap) => {
+        if (!cancelled) {
+          void applyServerBillingSnapshot(snap, true);
+        }
+      })
+      .catch(() => {
+        subscriptionSyncedKeyRef.current = '';
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firebaseUser,
+    staffProfile?.active,
+    isOffline,
+    activeBusinessId,
+    businessesDocs,
+    settings.pharmacyName,
+    settings.industryId,
+    settings.phone,
+    subscription,
+    applyServerBillingSnapshot,
+  ]);
+
+  const isLifetimeOwner = isLifetimeOwnerEmail(activeStaff?.email);
+
+  const effectiveSubscription: SubscriptionPlan | null = useMemo(() => {
+    const activeCfg = billingSnapshot?.pricingConfig || pricingConfig;
+    if (isLifetimeOwner || billingSnapshot?.tenant?.isLifetime) {
+      const t = billingSnapshot?.tenant;
+      const email = activeStaff?.email || t?.ownerEmail || SUPER_ADMIN_EMAIL;
+      return {
+        plan: 'premium',
+        monthlyPriceKes: getPlanCyclePriceKes('premium', 'monthly', activeCfg),
+        cyclePriceKes: 0,
+        billingCycle: 'annual',
+        status: 'active',
+        suspended: false,
+        isLifetime: true,
+        gracePeriodDays: Number(activeCfg.gracePeriodDays || 0),
+        billingEmail: email,
+        mpesaPhone: t?.phone || subscription?.mpesaPhone || '',
+        lastPaymentRef: t?.lastPaymentRef || 'LIFETIME-OWNER-ACCESS',
+        startDate: t?.startDate || toLocalDateKey(new Date()),
+        expiryDate: LIFETIME_EXPIRY_DATE,
+        nextBillingDate: LIFETIME_EXPIRY_DATE,
+        daysRemaining: 99999,
+        reminderStage: null,
+        updatedByUid: activeStaff?.uid,
+        updatedAt: t?.updatedAt,
+      };
+    }
+    if (billingSnapshot?.tenant) {
+      const t = billingSnapshot.tenant;
+      const cycle = normalizeBillingCycle(t.billingCycle);
+      return {
+        plan: t.plan,
+        monthlyPriceKes: getPlanCyclePriceKes(t.plan, 'monthly', activeCfg),
+        cyclePriceKes: t.cyclePriceKes || getPlanCyclePriceKes(t.plan, cycle, activeCfg),
+        billingCycle: cycle,
+        status: t.status,
+        suspended: Boolean(t.suspended),
+        isLifetime: Boolean(t.isLifetime),
+        gracePeriodDays: Number(activeCfg.gracePeriodDays || 0),
+        billingEmail: t.ownerEmail,
+        mpesaPhone: t.phone || '',
+        lastPaymentRef: t.lastPaymentRef || '',
+        startDate: t.startDate,
+        expiryDate: t.expiryDate,
+        nextBillingDate: t.expiryDate,
+        daysRemaining: t.daysRemaining,
+        reminderStage: billingSnapshot.reminderStage,
+        updatedByUid: activeStaff?.uid,
+        updatedAt: t.updatedAt,
+      };
+    }
+    return subscription;
+  }, [billingSnapshot, subscription, pricingConfig, activeStaff?.uid, activeStaff?.email, isLifetimeOwner]);
+
+  const effectiveOnlineSubscription: OnlineSubscription | null = useMemo(() => {
+    const t = billingSnapshot?.tenant;
+    const businessName = settings.pharmacyName || 'Insight Store';
+    if (isLifetimeOwner || t?.insightOnlineLifetime || isLifetimeExpiry(t?.insightOnlineExpiryDate)) {
+      return {
+        businessId: activeBusinessId,
+        businessName,
+        monthlyPriceKes: 0,
+        status: 'active',
+        startDate: onlineSubscription?.startDate || t?.startDate || toLocalDateKey(new Date()),
+        expiryDate: LIFETIME_EXPIRY_DATE,
+        lastPaymentRef: isLifetimeOwner ? 'LIFETIME-OWNER-ACCESS' : 'LIFETIME-ADMIN-GRANT',
+        paymentHistory: onlineSubscription?.paymentHistory || [],
+        updatedAtIso: onlineSubscription?.updatedAtIso || new Date().toISOString(),
+        updatedByUid: activeStaff?.uid,
+      };
+    }
+    if (t?.insightOnlineStatus === 'suspended') {
+      return {
+        businessId: activeBusinessId,
+        businessName,
+        monthlyPriceKes: 3000,
+        status: 'suspended',
+        startDate: onlineSubscription?.startDate,
+        expiryDate: t.insightOnlineExpiryDate || onlineSubscription?.expiryDate,
+        lastPaymentRef: 'ADMIN-REVOKED',
+        paymentHistory: onlineSubscription?.paymentHistory || [],
+        updatedAtIso: t.updatedAt || new Date().toISOString(),
+        updatedByUid: activeStaff?.uid,
+      };
+    }
+    if (t?.insightOnlineStatus === 'active' && t.insightOnlineExpiryDate) {
+      const fsExp = onlineSubscription?.expiryDate || '';
+      if (!fsExp || t.insightOnlineExpiryDate > fsExp) {
+        return {
+          businessId: activeBusinessId,
+          businessName,
+          monthlyPriceKes: 3000,
+          status: 'active',
+          startDate: onlineSubscription?.startDate || toLocalDateKey(new Date()),
+          expiryDate: t.insightOnlineExpiryDate,
+          lastPaymentRef: onlineSubscription?.lastPaymentRef || 'ADMIN-GRANT',
+          paymentHistory: onlineSubscription?.paymentHistory || [],
+          updatedAtIso: t.updatedAt || new Date().toISOString(),
+          updatedByUid: activeStaff?.uid,
+        };
+      }
+    }
+    return onlineSubscription;
+  }, [billingSnapshot?.tenant, onlineSubscription, activeBusinessId, settings.pharmacyName, isLifetimeOwner, activeStaff?.uid]);
+
+  const effectiveReminderStage: ExpiryReminderStage = useMemo(() => {
+    if (!effectiveSubscription || effectiveSubscription.isLifetime) return null;
+    if (billingSnapshot?.reminderStage !== undefined) return billingSnapshot.reminderStage;
+    return getExpiryNotificationStage({
+      expiryDate: effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate,
+      status: effectiveSubscription.status,
+      gracePeriodDays: effectiveSubscription.gracePeriodDays ?? pricingConfig.gracePeriodDays,
+      suspended: effectiveSubscription.suspended,
+    });
+  }, [effectiveSubscription, billingSnapshot, pricingConfig.gracePeriodDays]);
+
+  const canMultiBranch = effectiveSubscription
+    ? hasFeatureAccess(effectiveSubscription, 'multi_branch')
+    : true;
+  const canManageShifts = effectiveSubscription
+    ? hasFeatureAccess(effectiveSubscription, 'shift_management')
+    : true;
+
+  // Automated Expiry Reminder Alerts (7d, 3d, 1d, 0d, expired) -> In-app notification + optional email
+  useEffect(() => {
+    if (!activeStaff?.active || !effectiveSubscription || !effectiveReminderStage) return;
+    const expiryDate = effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate || 'none';
+    const stageKey = `sub_${effectiveReminderStage}_${expiryDate}`;
+    const storageKey = `insight_${activeBusinessId}_${activeStaff.uid}_${stageKey}`;
+    if (lastExpiryNotifKeyRef.current === storageKey) return;
+    lastExpiryNotifKeyRef.current = storageKey;
+
+    let alreadyLoggedLocal = false;
+    try {
+      alreadyLoggedLocal = localStorage.getItem(storageKey) === '1';
+    } catch {
+      alreadyLoggedLocal = false;
+    }
+    const alreadyInFirestore = notifications.some(
+      (n) => n.category === 'subscription_expiry' && n.entityId === stageKey
+    );
+
+    const normPlan = normalizePlanId(effectiveSubscription.plan);
+    const planName = PLAN_CATALOG[normPlan].name;
+    const activeCycle = normalizeBillingCycle(effectiveSubscription.billingCycle);
+    const cyclePrice = getPlanCyclePriceKes(normPlan, activeCycle, pricingConfig);
+    const daysLeft = computeDaysRemaining(expiryDate);
+    const title =
+      effectiveReminderStage === 'expired'
+        ? `Subscription Expired — ${planName}`
+        : effectiveReminderStage === '0d'
+        ? `${planName} Expires Today (${expiryDate})`
+        : effectiveReminderStage === '1d'
+        ? `${planName} Expires Tomorrow`
+        : `${planName} Renews in ${Math.max(0, daysLeft)} Days`;
+    const message =
+      effectiveReminderStage === 'expired'
+        ? `Your ${planName} expired on ${expiryDate}. Renew now to restore POS sales and reports (your business data is safely preserved).`
+        : `${CYCLE_LABELS[activeCycle]} renewal (${cyclePrice.toLocaleString()} KES) is due on ${expiryDate}. Renew early to extend your subscription.`;
+
+    if (!alreadyLoggedLocal && !alreadyInFirestore && !isOffline && firebaseUser) {
+      try {
+        localStorage.setItem(storageKey, '1');
+      } catch {
+        // Ignore storage error
+      }
+      const notifId = generateDocId('ntf');
+      void setDoc(scopedDoc(db, 'notifications', notifId, activeBusinessId), {
+        category: 'subscription_expiry',
+        severity:
+          effectiveReminderStage === 'expired' ||
+          effectiveReminderStage === '0d' ||
+          effectiveReminderStage === '1d'
+            ? 'critical'
+            : 'warning',
+        title,
+        message,
+        entityId: stageKey,
+        branchId: MAIN_BRANCH_ID,
+        readByUids: [],
+        createdByUid: activeStaff.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+
+      const targetEmail = (effectiveSubscription.billingEmail || activeStaff.email || '').trim();
+      if (targetEmail) {
+        void fetch('/api/email/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: targetEmail,
+            subject: `${settings.pharmacyName}: ${title}`,
+            text: `${message}\n\nPay via M-Pesa (+254 713289710) or Card inside Billing & Plans.`,
+            brandName: settings.pharmacyName,
+            brandSubtitle: settings.branchName,
+            logoUrl: sanitizeProductPhotoUrl(settings.logoUrl),
+          }),
+        }).catch(() => {});
+      }
+    }
+  }, [
+    activeBusinessId,
+    activeStaff?.active,
+    activeStaff?.uid,
+    activeStaff?.email,
+    effectiveSubscription,
+    effectiveReminderStage,
+    notifications,
+    pricingConfig,
+    isOffline,
+    firebaseUser,
+    settings.pharmacyName,
+    settings.branchName,
+    settings.logoUrl,
+  ]);
+
+  useEffect(() => {
+    if (!activeStaff) return;
+    if (!canMultiBranch) {
+      const assigned = resolveBranchId(activeStaff.branchId);
+      if (activeBranchId !== assigned) {
+        setActiveBranchId(assigned);
+      }
+    } else if (activeStaff.role === 'cashier') {
+      const assigned = resolveBranchId(activeStaff.branchId);
+      if (activeBranchId !== assigned) {
+        setActiveBranchId(assigned);
+      }
+    } else if (
+      activeBranchId !== 'all' &&
+      !availableBranches.some((b) => b.id === activeBranchId)
+    ) {
+      setActiveBranchId(availableBranches[0]?.id || MAIN_BRANCH_ID);
+    }
+  }, [activeStaff, canMultiBranch, activeBranchId, availableBranches, setActiveBranchId]);
+
+  const operationalBranchId =
+    activeBranchId === 'all' ? availableBranches[0]?.id || MAIN_BRANCH_ID : activeBranchId;
+  const operationalBranchName =
+    availableBranches.find((b) => b.id === operationalBranchId)?.name ||
+    settings.branchName ||
+    'Main Branch';
+
+  const branchScopedBatches = useMemo(
+    () => batches.filter((b) => matchesBranchFilter(b.branchId, activeBranchId)),
+    [batches, activeBranchId]
+  );
 
   const activeShift = useMemo(
     () =>
@@ -1012,7 +2125,7 @@ function ChemistPosApp() {
     [shifts, activeStaff?.uid]
   );
 
-  // Counters for sidebar & Low Stock Notifications
+  // Counters for sidebar & Centralized Notifications Centre
   const pendingRxCount = useMemo(
     () => prescriptions.filter((r) => r.status === 'pending').length,
     [prescriptions]
@@ -1022,13 +2135,16 @@ function ChemistPosApp() {
     const items: Array<{ product: Product; sellable: number }> = [];
     for (const prod of products) {
       if (!prod.active) continue;
-      const sellable = getFefoBatches(prod.id, batches).reduce((s, b) => s + b.qtyRemaining, 0);
+      const sellable = getFefoBatches(prod.id, branchScopedBatches).reduce(
+        (s, b) => s + b.qtyRemaining,
+        0
+      );
       if (sellable <= prod.reorderLevel) {
         items.push({ product: prod, sellable });
       }
     }
     return items.sort((a, b) => a.sellable - b.sellable);
-  }, [products, batches]);
+  }, [products, branchScopedBatches]);
 
   useEffect(() => {
     if (!dataLoading && activeStaff?.active && !initialLowStockNotifiedRef.current && products.length > 0) {
@@ -1044,76 +2160,359 @@ function ChemistPosApp() {
 
   const inventoryAlertCount = useMemo(() => {
     let alerts = 0;
-    for (const b of batches) {
+    for (const b of branchScopedBatches) {
       if (b.qtyRemaining <= 0) continue;
       const tier = getExpiryTier(b.expiryDate, settings.expiryAlertDays);
       if (tier === 'critical' || tier === 'expired') alerts++;
     }
     return alerts + lowStockItems.length;
-  }, [batches, settings.expiryAlertDays, lowStockItems.length]);
+  }, [branchScopedBatches, settings.expiryAlertDays, lowStockItems.length]);
+
+  interface CentralAlertItem {
+    id: string;
+    group: 'stock' | 'expiry' | 'payments' | 'suppliers' | 'shifts';
+    severity: 'critical' | 'warning' | 'info';
+    title: string;
+    detail: string;
+    badge: string;
+    unread: boolean;
+    persistedId?: string;
+    product?: Product;
+    targetNav: NavSection;
+    inventoryTab?: 'low_stock' | 'expiring';
+  }
+
+  const centralAlerts = useMemo<CentralAlertItem[]>(() => {
+    const list: CentralAlertItem[] = [];
+    const dismissedSet = new Set(dismissedAlertIds);
+    const productMap = new Map(products.map((p) => [p.id, p]));
+
+    // 1. Stock Alerts
+    for (const item of lowStockItems.slice(0, 10)) {
+      const id = `live_stock_${item.product.id}`;
+      list.push({
+        id,
+        group: 'stock',
+        severity: item.sellable === 0 ? 'critical' : 'warning',
+        title: item.product.brandName,
+        detail: `Reorder threshold ${item.product.reorderLevel}`,
+        badge: item.sellable === 0 ? 'OUT OF STOCK' : `${item.sellable} left`,
+        unread: !dismissedSet.has(id),
+        product: item.product,
+        targetNav: 'inventory',
+        inventoryTab: 'low_stock',
+      });
+    }
+
+    // 2. Expiry Alerts (<= 30 days or Expired)
+    for (const b of branchScopedBatches) {
+      if (b.qtyRemaining <= 0) continue;
+      const days = daysUntilExpiry(b.expiryDate);
+      if (days > 30) continue;
+      const prod = productMap.get(b.productId);
+      if (!prod) continue;
+      const id = `live_exp_${b.id}`;
+      list.push({
+        id,
+        group: 'expiry',
+        severity: days <= 0 ? 'critical' : 'warning',
+        title: `${prod.brandName} · Batch ${b.batchNumber}`,
+        detail: days <= 0 ? `Expired (${b.expiryDate})` : `Expires in ${days}d (${b.expiryDate})`,
+        badge: days <= 0 ? 'EXPIRED' : `${days}d`,
+        unread: !dismissedSet.has(id),
+        product: prod,
+        targetNav: 'inventory',
+        inventoryTab: 'expiring',
+      });
+    }
+
+    // 3. Payment Failed / Pending M-Pesa Alerts
+    for (const tx of mpesaTransactions.slice(0, 20)) {
+      if (tx.status === 'completed') continue;
+      const id = `live_mpesa_${tx.id}`;
+      list.push({
+        id,
+        group: 'payments',
+        severity: tx.status === 'failed' ? 'critical' : 'warning',
+        title: `M-Pesa ${tx.status.toUpperCase()} · ${tx.accountReference}`,
+        detail: `${tx.phone} · ${formatKES(tx.amount)}`,
+        badge: tx.status.toUpperCase(),
+        unread: !dismissedSet.has(id),
+        targetNav: 'analytics',
+      });
+    }
+
+    // 4. Unpaid Supplier PO Balances (Pharmacist/Admin)
+    if (activeStaff && (activeStaff.role === 'admin' || activeStaff.role === 'pharmacist')) {
+      for (const po of purchaseOrders) {
+        if (po.status === 'cancelled') continue;
+        const bal = Math.max(0, Number(po.totalCost || 0) - Number(po.paidAmount || 0));
+        if (bal <= 0) continue;
+        const id = `live_po_bal_${po.id}`;
+        list.push({
+          id,
+          group: 'suppliers',
+          severity: 'warning',
+          title: `${po.supplierName} · ${po.poNumber}`,
+          detail: `Outstanding supplier balance`,
+          badge: formatKES(bal),
+          unread: !dismissedSet.has(id),
+          targetNav: 'suppliers',
+        });
+      }
+    }
+
+    // 5. Long-Open Shift Reminder (> 12h)
+    if (activeShift) {
+      const opened = parseTimestamp(activeShift.openedAt);
+      if (opened && Date.now() - opened.getTime() > 12 * 60 * 60 * 1000) {
+        const id = `live_shift_${activeShift.id}`;
+        list.push({
+          id,
+          group: 'shifts',
+          severity: 'warning',
+          title: 'Open Register Shift Reminder',
+          detail: `Shift opened ${Math.round((Date.now() - opened.getTime()) / 3600000)}h ago — remember cash-up.`,
+          badge: 'SHIFT',
+          unread: !dismissedSet.has(id),
+          targetNav: 'shifts',
+        });
+      }
+    }
+
+    // 5b. Subscription Expiry Alert (7d / 3d / 1d / 0d / expired)
+    if (effectiveSubscription && effectiveReminderStage) {
+      const planSpec = PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)];
+      const expDate = effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate;
+      const daysLeft = computeDaysRemaining(expDate);
+      const id = `live_sub_${effectiveReminderStage}_${expDate}`;
+      list.push({
+        id,
+        group: 'payments',
+        severity:
+          effectiveReminderStage === 'expired' ||
+          effectiveReminderStage === '0d' ||
+          effectiveReminderStage === '1d'
+            ? 'critical'
+            : 'warning',
+        title:
+          effectiveReminderStage === 'expired'
+            ? `${planSpec.name} Expired`
+            : `${planSpec.name} Renewal Due`,
+        detail:
+          effectiveReminderStage === 'expired'
+            ? `Expired on ${expDate} — renew to keep operating`
+            : daysLeft === 0
+            ? `Expires today (${expDate})`
+            : `Expires in ${daysLeft} day(s) on ${expDate}`,
+        badge: effectiveReminderStage === 'expired' ? 'EXPIRED' : `${Math.max(0, daysLeft)}D LEFT`,
+        unread: !dismissedSet.has(id),
+        targetNav: 'billing',
+      });
+    }
+
+    // 6. Persisted Firestore Notifications (Stock adjustments, PO updates, Subscription alerts)
+    for (const rec of notifications.slice(0, 20)) {
+      if (!matchesBranchFilter(rec.branchId, activeBranchId)) continue;
+      const group: CentralAlertItem['group'] =
+        rec.category === 'low_stock' || rec.category === 'stock_adjustment'
+          ? 'stock'
+          : rec.category === 'expiry'
+          ? 'expiry'
+          : rec.category === 'payment_failed' || rec.category === 'subscription_expiry'
+          ? 'payments'
+          : rec.category === 'supplier_balance' || rec.category === 'purchase_order'
+          ? 'suppliers'
+          : 'shifts';
+      const isRead = activeStaff ? rec.readByUids.includes(activeStaff.uid) : true;
+      list.push({
+        id: `doc_${rec.id}`,
+        persistedId: rec.id,
+        group,
+        severity: rec.severity,
+        title: rec.title,
+        detail: rec.message,
+        badge: rec.category.replace(/_/g, ' ').toUpperCase(),
+        unread: !isRead,
+        targetNav:
+          rec.category === 'subscription_expiry'
+            ? 'billing'
+            : group === 'suppliers'
+            ? 'suppliers'
+            : group === 'shifts'
+            ? 'shifts'
+            : group === 'payments'
+            ? 'analytics'
+            : 'inventory',
+      });
+    }
+
+    return list;
+  }, [
+    dismissedAlertIds,
+    products,
+    lowStockItems,
+    branchScopedBatches,
+    mpesaTransactions,
+    activeStaff,
+    purchaseOrders,
+    activeShift,
+    effectiveSubscription,
+    effectiveReminderStage,
+    notifications,
+    activeBranchId,
+  ]);
+
+  const unreadAlertsCount = useMemo(
+    () => centralAlerts.filter((a) => a.unread).length,
+    [centralAlerts]
+  );
+
+  const filteredCentralAlerts = useMemo(
+    () =>
+      notifFilter === 'all'
+        ? centralAlerts
+        : centralAlerts.filter((a) => a.group === notifFilter),
+    [centralAlerts, notifFilter]
+  );
+
+  const handleMarkAllAlertsRead = async () => {
+    setDismissedAlertIds(Array.from(new Set(centralAlerts.map((a) => a.id))));
+    if (!activeStaff || isOffline) return;
+    const unreadDocs = notifications.filter(
+      (n) => !n.readByUids.includes(activeStaff.uid)
+    );
+    if (unreadDocs.length === 0) return;
+    try {
+      const wb = writeBatch(db);
+      const now = serverTimestamp();
+      for (const n of unreadDocs.slice(0, 25)) {
+        wb.update(scopedDoc(db, 'notifications', n.id, activeBusinessId), {
+          readByUids: Array.from(new Set([...n.readByUids, activeStaff.uid])).slice(0, 100),
+          updatedAt: now,
+        });
+      }
+      await wb.commit();
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const headerSearchResults = useMemo(() => {
+    const q = headerSearchQuery.trim();
+    if (!q) return [];
+    return products
+      .filter((p) => p.active && matchesMedicineQuery(p, q))
+      .slice(0, 8);
+  }, [products, headerSearchQuery]);
+
+  const stateRef = useRef({
+    settings,
+    etimsConfig,
+    products,
+    batches,
+    patients,
+    prescriptions,
+    sales,
+    shifts,
+    expenses,
+    dailyClosures,
+    suppliers,
+    purchaseOrders,
+    supplierPayments,
+    adjustments,
+  });
+  stateRef.current = {
+    settings,
+    etimsConfig,
+    products,
+    batches,
+    patients,
+    prescriptions,
+    sales,
+    shifts,
+    expenses,
+    dailyClosures,
+    suppliers,
+    purchaseOrders,
+    supplierPayments,
+    adjustments,
+  };
+
+  const handleQueueOfflineOp = useCallback(
+    (op: OfflineQueuedOp, saleToPrint?: Sale) => {
+      const nextQueue = enqueueOfflineOp(op, activeBusinessId);
+      setOfflineQueue(nextQueue);
+
+      if (
+        op.type === 'settings_update' &&
+        (op.personalDisplayName || op.personalPhotoUrl !== undefined) &&
+        activeStaff
+      ) {
+        const patch: Partial<StaffMember> = {
+          ...(op.personalDisplayName ? { displayName: op.personalDisplayName } : {}),
+          ...(op.personalPhotoUrl !== undefined ? { photoUrl: op.personalPhotoUrl } : {}),
+        };
+        if (offlineStaffProfile) {
+          setOfflineStaffProfile({ ...offlineStaffProfile, ...patch });
+        }
+        if (staffProfile) {
+          setStaffProfile({ ...staffProfile, ...patch });
+        }
+      }
+
+      if (saleToPrint) {
+        setPrintSale(saleToPrint);
+        notify(
+          `Offline Mode: Receipt ${saleToPrint.receiptNumber} queued locally for sync.`,
+          'info'
+        );
+      }
+    },
+    [activeBusinessId, activeStaff, offlineStaffProfile, staffProfile, setOfflineStaffProfile, notify]
+  );
 
   const handleQueueOfflineSale = useCallback(
     (op: QueuedSaleOp, completedSale: Sale) => {
-      const nextQueue = enqueueOfflineOp(op);
-      setOfflineQueue(nextQueue);
-      setSales((prev) => [completedSale, ...prev]);
-      setBatches((prev) =>
-        prev.map((b) => {
-          const ded = op.batchDeductions.find((d) => d.batchId === b.id);
-          return ded ? { ...b, qtyRemaining: ded.newQtyRemaining } : b;
-        })
-      );
-      setShifts((prev) =>
-        prev.map((s) =>
-          s.id === op.shiftId
-            ? {
-                ...s,
-                expectedCash: Number((s.expectedCash + op.addCash).toFixed(2)),
-                cashSales: Number((s.cashSales + op.addCash).toFixed(2)),
-                mpesaSales: Number((s.mpesaSales + op.addMpesa).toFixed(2)),
-                cardSales: Number((s.cardSales + op.addCard).toFixed(2)),
-                insuranceSales: Number((s.insuranceSales + op.addInsurance).toFixed(2)),
-                salesCount: s.salesCount + 1,
-              }
-            : s
-        )
-      );
-      if (op.rxId) {
-        setPrescriptions((prev) =>
-          prev.map((r) => (r.id === op.rxId ? { ...r, status: 'dispensed', saleId: op.saleId } : r))
-        );
-      }
-      setPrintSale(completedSale);
-      notify(
-        `Offline Mode: Receipt ${completedSale.receiptNumber} queued locally for sync.`,
-        'info'
-      );
+      handleQueueOfflineOp(op, completedSale);
     },
-    [notify]
+    [handleQueueOfflineOp]
   );
 
-  // Sync queued offline shifts & sales automatically once connected to Firestore
+  // Sync queued offline shifts, sales & basic operational changes in FIFO order once connected to Firestore
   const syncOfflineQueue = useCallback(async () => {
+    const targetBusinessId = activeBusinessId;
     if (syncingRef.current || isOffline || !firebaseUser || !staffProfile?.active) return;
-    const queue = getOfflineQueue();
+    const queue = await hydrateOfflineQueueFromIdb(targetBusinessId);
     if (queue.length === 0) return;
 
     syncingRef.current = true;
     setSyncingQueue(true);
     let syncedCount = 0;
     const remaining: OfflineQueuedOp[] = [];
+    const isPharmacist =
+      staffProfile.role === 'admin' ||
+      staffProfile.role === 'pharmacist' ||
+      staffProfile.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
     for (let i = 0; i < queue.length; i++) {
       const op = queue[i];
       try {
+        const now = serverTimestamp();
+
         if (op.type === 'shift_open') {
-          const shiftRef = doc(db, 'shifts', op.shiftId);
+          const shiftRef = scopedDoc(db, 'shifts', op.shiftId, targetBusinessId);
           const shiftSnap = await getDoc(shiftRef);
           if (!shiftSnap.exists()) {
-            const now = serverTimestamp();
             await setDoc(shiftRef, {
-              staffUid: op.staffUid,
-              staffName: op.staffName,
+              staffUid: staffProfile.uid,
+              staffName: sanitizeString(op.staffName || staffProfile.displayName, BLUEPRINT_LIMITS.displayNameMax),
+              ...(op.branchId
+                ? {
+                    branchId: op.branchId,
+                    branchName: sanitizeString(op.branchName || 'Main Branch', BLUEPRINT_LIMITS.branchNameMax),
+                  }
+                : {}),
               openingFloat: op.openingFloat,
               expectedCash: op.openingFloat,
               cashSales: 0,
@@ -1127,8 +2526,30 @@ function ChemistPosApp() {
             });
           }
           syncedCount++;
+        } else if (op.type === 'shift_close') {
+          const isOwnerAdmin =
+            staffProfile.role === 'admin' ||
+            staffProfile.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+          if (!isOwnerAdmin) {
+            notify('Pending shift close requires Business Owner sign-in to finalize.', 'info');
+            remaining.push(op);
+            continue;
+          }
+          const shiftRef = scopedDoc(db, 'shifts', op.shiftId, targetBusinessId);
+          const shiftSnap = await getDoc(shiftRef);
+          if (shiftSnap.exists() && shiftSnap.data()?.status === 'open') {
+            await updateDoc(shiftRef, {
+              countedCash: op.countedCash,
+              variance: op.variance,
+              notes: sanitizeString(op.notes || '', 300),
+              status: 'closed',
+              closedAt: now,
+              updatedAt: now,
+            });
+          }
+          syncedCount++;
         } else if (op.type === 'sale') {
-          const saleRef = doc(db, 'sales', op.saleId);
+          const saleRef = scopedDoc(db, 'sales', op.saleId, targetBusinessId);
           const saleSnap = await getDoc(saleRef);
           if (saleSnap.exists()) {
             syncedCount++;
@@ -1136,13 +2557,18 @@ function ChemistPosApp() {
           }
 
           const wb = writeBatch(db);
-          const now = serverTimestamp();
 
           const salePayload: Record<string, unknown> = {
             receiptNumber: op.receiptNumber,
             shiftId: op.shiftId,
-            cashierUid: op.cashierUid,
-            cashierName: op.cashierName,
+            cashierUid: staffProfile.uid,
+            cashierName: sanitizeString(op.cashierName || staffProfile.displayName, BLUEPRINT_LIMITS.displayNameMax),
+            ...(op.branchId
+              ? {
+                  branchId: op.branchId,
+                  branchName: sanitizeString(op.branchName || 'Main Branch', BLUEPRINT_LIMITS.branchNameMax),
+                }
+              : {}),
             items: op.items,
             subtotal: op.subtotal,
             discountTotal: op.discountTotal,
@@ -1150,6 +2576,10 @@ function ChemistPosApp() {
             exemptTotal: op.exemptTotal,
             grandTotal: op.grandTotal,
             payments: op.payments,
+            ...(op.loyaltyPointsEarned ? { loyaltyPointsEarned: op.loyaltyPointsEarned } : {}),
+            ...(op.loyaltyPointsRedeemed ? { loyaltyPointsRedeemed: op.loyaltyPointsRedeemed } : {}),
+            ...(op.loyaltyDiscountKes ? { loyaltyDiscountKes: op.loyaltyDiscountKes } : {}),
+            ...(op.etims ? { etims: op.etims } : {}),
             status: 'completed',
             createdAt: now,
             updatedAt: now,
@@ -1165,7 +2595,7 @@ function ChemistPosApp() {
 
           if (op.addMpesa > 0) {
             const mpesaTxId = generateDocId('mpx');
-            wb.set(doc(db, 'mpesaTransactions', mpesaTxId), {
+            wb.set(scopedDoc(db, 'mpesaTransactions', mpesaTxId, targetBusinessId), {
               checkoutRequestId: op.stkCheckoutId || `POS-${op.receiptNumber}`,
               phone: op.mpesaPhone || '254700000000',
               amount: Number(op.addMpesa.toFixed(2)),
@@ -1173,30 +2603,33 @@ function ChemistPosApp() {
               purpose: 'pos_sale',
               mpesaReceiptNumber: (op.mpesaRef || '').slice(0, 60),
               status: 'completed',
-              createdByUid: op.cashierUid,
+              createdByUid: staffProfile.uid,
               createdAt: now,
               updatedAt: now,
             });
           }
 
           for (const ded of op.batchDeductions) {
-            const batchRef = doc(db, 'batches', ded.batchId);
+            const batchRef = scopedDoc(db, 'batches', ded.batchId, targetBusinessId);
             const batchSnap = await getDoc(batchRef);
-            if (batchSnap.exists()) {
+            if (batchSnap.exists() && batchSnap.data()?.status === 'active') {
               const liveQty = Number(batchSnap.data()?.qtyRemaining ?? 0);
               const soldForBatch = op.items
                 .filter((it) => it.batchId === ded.batchId)
                 .reduce((s, it) => s + it.qty, 0);
-              wb.update(batchRef, {
-                qtyRemaining: Math.max(0, Number((liveQty - soldForBatch).toFixed(2))),
-                updatedAt: now,
-              });
+              const newQty = Math.max(0, Number((liveQty - soldForBatch).toFixed(2)));
+              if (newQty < liveQty) {
+                wb.update(batchRef, {
+                  qtyRemaining: newQty,
+                  updatedAt: now,
+                });
+              }
             }
           }
 
-          const shiftRef = doc(db, 'shifts', op.shiftId);
+          const shiftRef = scopedDoc(db, 'shifts', op.shiftId, targetBusinessId);
           const shiftSnap = await getDoc(shiftRef);
-          if (shiftSnap.exists()) {
+          if (shiftSnap.exists() && shiftSnap.data()?.status === 'open') {
             const sData = shiftSnap.data();
             wb.update(shiftRef, {
               expectedCash: Number(((sData?.expectedCash || 0) + op.addCash).toFixed(2)),
@@ -1209,8 +2642,28 @@ function ChemistPosApp() {
             });
           }
 
+          if (op.patientId) {
+            const patRef = scopedDoc(db, 'patients', op.patientId, targetBusinessId);
+            const patSnap = await getDoc(patRef);
+            if (patSnap.exists()) {
+              const patData = patSnap.data();
+              const currPts = Math.max(0, Math.floor(Number(patData?.loyaltyPoints || 0)));
+              const nextPts = Math.max(
+                0,
+                currPts - (op.loyaltyPointsRedeemed || 0) + (op.loyaltyPointsEarned || 0)
+              );
+              const nextSpend = Number((Number(patData?.lifetimeSpend || 0) + op.grandTotal).toFixed(2));
+              wb.update(patRef, {
+                loyaltyPoints: nextPts,
+                lifetimeSpend: nextSpend,
+                loyaltyTier: computeLoyaltyTier(nextSpend, stateRef.current.settings),
+                updatedAt: now,
+              });
+            }
+          }
+
           if (op.rxId) {
-            const rxRef = doc(db, 'prescriptions', op.rxId);
+            const rxRef = scopedDoc(db, 'prescriptions', op.rxId, targetBusinessId);
             const rxSnap = await getDoc(rxRef);
             if (rxSnap.exists() && rxSnap.data()?.status === 'verified') {
               wb.update(rxRef, {
@@ -1222,23 +2675,492 @@ function ChemistPosApp() {
           }
 
           await wb.commit();
+          if (op.etims?.status === 'queued_offline') {
+            try {
+              const etimsRes = await fetch('/api/etims/submit-sale', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  receiptNumber: op.receiptNumber,
+                  buyerPin: op.etims.buyerPin,
+                  buyerName: op.patientName || 'Walk-in Customer',
+                  cashierName: op.cashierName || staffProfile.displayName,
+                  paymentMethod: op.payments?.[0]?.method || 'cash',
+                  industryId: stateRef.current.settings.industryId,
+                  items: op.items,
+                  credentials: {
+                    etimsEnabled: Boolean(
+                      stateRef.current.etimsConfig?.etimsEnabled ??
+                        stateRef.current.settings.etimsEnabled
+                    ),
+                    etimsEnv:
+                      stateRef.current.etimsConfig?.etimsEnv ||
+                      stateRef.current.settings.etimsEnv ||
+                      'sandbox',
+                    tin:
+                      stateRef.current.etimsConfig?.tin ||
+                      stateRef.current.settings.kraPin ||
+                      '',
+                    bhfId:
+                      stateRef.current.etimsConfig?.bhfId ||
+                      stateRef.current.settings.etimsBhfId ||
+                      '00',
+                    deviceSerial: stateRef.current.etimsConfig?.deviceSerial || '',
+                    cmcKey: stateRef.current.etimsConfig?.cmcKey || '',
+                    scuId:
+                      stateRef.current.etimsConfig?.scuId ||
+                      stateRef.current.settings.etimsScuId ||
+                      '',
+                  },
+                }),
+              });
+              const etimsJson = (await etimsRes.json().catch(() => null)) as
+                | ({ configured?: boolean; fiscalized?: boolean } & Partial<SaleEtimsRecord>)
+                | null;
+              if (etimsJson && etimsJson.status) {
+                await updateDoc(saleRef, {
+                  etims: {
+                    status: etimsJson.status,
+                    env: etimsJson.env || op.etims.env || 'sandbox',
+                    invcNo: etimsJson.invcNo,
+                    ...(etimsJson.cuInvoiceNo ? { cuInvoiceNo: etimsJson.cuInvoiceNo } : {}),
+                    ...(etimsJson.rcptSign ? { rcptSign: etimsJson.rcptSign } : {}),
+                    ...(etimsJson.intrlData ? { intrlData: etimsJson.intrlData } : {}),
+                    ...(etimsJson.sdcDateTime ? { sdcDateTime: etimsJson.sdcDateTime } : {}),
+                    ...(etimsJson.scuId ? { scuId: etimsJson.scuId } : {}),
+                    ...(etimsJson.bhfId ? { bhfId: etimsJson.bhfId } : {}),
+                    ...(etimsJson.qrUrl ? { qrUrl: etimsJson.qrUrl } : {}),
+                    ...(op.etims.buyerPin ? { buyerPin: op.etims.buyerPin } : {}),
+                    ...(etimsJson.totTaxblAmt !== undefined ? { totTaxblAmt: etimsJson.totTaxblAmt } : {}),
+                    ...(etimsJson.totTaxAmt !== undefined ? { totTaxAmt: etimsJson.totTaxAmt } : {}),
+                    ...(etimsJson.errorMessage ? { errorMessage: etimsJson.errorMessage } : {}),
+                    ...(etimsJson.submittedAt ? { submittedAt: etimsJson.submittedAt } : {}),
+                  },
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            } catch {
+              // Non-blocking: receipt stays queued/pending for manual retry
+            }
+          }
+          syncedCount++;
+        } else if (op.type === 'sale_refund') {
+          const saleRef = scopedDoc(db, 'sales', op.saleId, targetBusinessId);
+          const saleSnap = await getDoc(saleRef);
+          if (saleSnap.exists() && saleSnap.data()?.status !== 'refunded') {
+            const saleData = saleSnap.data() as Omit<Sale, 'id'>;
+            const wb = writeBatch(db);
+            wb.update(saleRef, { status: 'refunded', updatedAt: now });
+            if (saleData.shiftId) {
+              const shiftRef = scopedDoc(db, 'shifts', saleData.shiftId, targetBusinessId);
+              const shiftSnap = await getDoc(shiftRef);
+              if (shiftSnap.exists() && shiftSnap.data()?.status === 'open') {
+                const shiftData = shiftSnap.data() as Shift;
+                wb.update(shiftRef, {
+                  ...computeShiftTotalsAfterRefund(shiftData, saleData.payments || []),
+                  updatedAt: now,
+                });
+              }
+            }
+            if (op.restockOnRefund && isPharmacist) {
+              const restockMap = new Map<string, { qty: number; productName: string }>();
+              for (const item of saleData.items || []) {
+                const prev = restockMap.get(item.batchId);
+                restockMap.set(item.batchId, {
+                  qty: (prev?.qty || 0) + item.qty,
+                  productName: item.name,
+                });
+              }
+              for (const [batchId, info] of restockMap.entries()) {
+                const batchRef = scopedDoc(db, 'batches', batchId, targetBusinessId);
+                const batchSnap = await getDoc(batchRef);
+                if (batchSnap.exists() && batchSnap.data()?.status !== 'expired') {
+                  const bData = batchSnap.data();
+                  const liveQty = Number(bData?.qtyRemaining || 0);
+                  const qtyReceived = Number(bData?.qtyReceived || liveQty);
+                  const nextQty = Math.min(qtyReceived, Number((liveQty + info.qty).toFixed(2)));
+                  const actualDelta = Number((nextQty - liveQty).toFixed(2));
+                  if (actualDelta > 0) {
+                    wb.update(batchRef, { qtyRemaining: nextQty, updatedAt: now });
+                    wb.set(scopedDoc(db, 'stockAdjustments', generateDocId('adj'), targetBusinessId), {
+                      productId: bData?.productId,
+                      productName: sanitizeString(info.productName, 140),
+                      batchId,
+                      batchNumber: String(bData?.batchNumber || 'BATCH'),
+                      ...(bData?.branchId
+                        ? {
+                            branchId: String(bData.branchId),
+                            branchName: sanitizeString(String(bData.branchName || 'Main Branch'), 100),
+                          }
+                        : {}),
+                      qtyDelta: actualDelta,
+                      reason: 'return_restock',
+                      notes: sanitizeString(`Refunded receipt ${op.receiptNumber}`, 300),
+                      performedByUid: staffProfile.uid,
+                      performedByName: sanitizeString(op.staffName || staffProfile.displayName, 120),
+                      createdAt: now,
+                    });
+                  }
+                }
+              }
+            }
+            await wb.commit();
+          }
+          syncedCount++;
+        } else if (op.type === 'patient_upsert') {
+          const patRef = scopedDoc(db, 'patients', op.patientId, targetBusinessId);
+          const patSnap = await getDoc(patRef);
+          if (op.mode === 'create') {
+            if (!patSnap.exists()) {
+              await setDoc(patRef, {
+                ...op.data,
+                loyaltyPoints: 0,
+                lifetimeSpend: 0,
+                loyaltyTier: 'Bronze',
+                createdByUid: staffProfile.uid,
+                createdAt: now,
+                updatedAt: now,
+              });
+            }
+          } else if (patSnap.exists()) {
+            if (isPharmacist) {
+              await updateDoc(patRef, {
+                fullName: op.data.fullName,
+                phone: op.data.phone,
+                email: op.data.email || '',
+                customerRef: op.data.customerRef || '',
+                dateOfBirth: op.data.dateOfBirth || '',
+                gender: op.data.gender,
+                insuranceProvider: op.data.insuranceProvider || '',
+                insuranceMemberNo: op.data.insuranceMemberNo || '',
+                kraPin: op.data.kraPin || '',
+                allergies: op.data.allergies,
+                chronicConditions: op.data.chronicConditions,
+                notes: op.data.notes || '',
+                updatedAt: now,
+              });
+            } else {
+              await updateDoc(patRef, {
+                phone: op.data.phone,
+                email: op.data.email || '',
+                insuranceProvider: op.data.insuranceProvider || '',
+                insuranceMemberNo: op.data.insuranceMemberNo || '',
+                kraPin: op.data.kraPin || '',
+                updatedAt: now,
+              });
+            }
+          }
+          syncedCount++;
+        } else if (op.type === 'product_upsert') {
+          const prodRef = scopedDoc(db, 'products', op.productId, targetBusinessId);
+          const prodSnap = await getDoc(prodRef);
+          if (op.mode === 'create') {
+            if (!prodSnap.exists()) {
+              await setDoc(prodRef, {
+                ...op.data,
+                createdByUid: staffProfile.uid,
+                createdAt: now,
+                updatedAt: now,
+              });
+            }
+          } else if (prodSnap.exists()) {
+            await updateDoc(prodRef, {
+              sku: op.data.sku,
+              barcode: op.data.barcode,
+              brandName: op.data.brandName,
+              genericName: op.data.genericName,
+              activeIngredient: op.data.activeIngredient,
+              manufacturer: op.data.manufacturer,
+              category: op.data.category,
+              dosageForm: op.data.dosageForm,
+              strength: op.data.strength,
+              unitOfMeasure: op.data.unitOfMeasure,
+              isRxRequired: op.data.isRxRequired,
+              isControlled: op.data.isControlled,
+              drugClass: op.data.drugClass,
+              interactionTags: op.data.interactionTags,
+              taxCategory: op.data.taxCategory,
+              ...(op.data.etimsItemClsCd !== undefined
+                ? { etimsItemClsCd: op.data.etimsItemClsCd }
+                : {}),
+              ...(op.data.etimsTaxTyCd ? { etimsTaxTyCd: op.data.etimsTaxTyCd } : {}),
+              reorderLevel: op.data.reorderLevel,
+              defaultSellingPrice: op.data.defaultSellingPrice,
+              photoUrl: op.data.photoUrl,
+              active: op.data.active,
+              updatedAt: now,
+            });
+          }
+          syncedCount++;
+        } else if (op.type === 'batch_receive') {
+          const batchRef = scopedDoc(db, 'batches', op.batchId, targetBusinessId);
+          const batchSnap = await getDoc(batchRef);
+          const wb = writeBatch(db);
+          if (!batchSnap.exists()) {
+            wb.set(batchRef, {
+              productId: op.productId,
+              batchNumber: op.batchNumber,
+              expiryDate: op.expiryDate,
+              qtyReceived: op.qtyReceived,
+              qtyRemaining: op.qtyReceived,
+              costPrice: op.costPrice,
+              sellingPrice: op.sellingPrice,
+              supplierId: op.supplierId,
+              branchId: op.branchId,
+              branchName: op.branchName,
+              status: op.status,
+              createdByUid: staffProfile.uid,
+              receivedAt: now,
+              updatedAt: now,
+            });
+          }
+          if (op.updatedProductPhotoUrl !== undefined) {
+            const prodRef = scopedDoc(db, 'products', op.productId, targetBusinessId);
+            const prodSnap = await getDoc(prodRef);
+            if (prodSnap.exists()) {
+              wb.update(prodRef, {
+                photoUrl: op.updatedProductPhotoUrl,
+                updatedAt: now,
+              });
+            }
+          }
+          await wb.commit();
+          syncedCount++;
+        } else if (op.type === 'stock_adjustment') {
+          const adjRef = scopedDoc(db, 'stockAdjustments', op.adjId, targetBusinessId);
+          const adjSnap = await getDoc(adjRef);
+          if (!adjSnap.exists()) {
+            const wb = writeBatch(db);
+            const batchRef = scopedDoc(db, 'batches', op.batchId, targetBusinessId);
+            const batchSnap = await getDoc(batchRef);
+            if (batchSnap.exists()) {
+              const liveQty = Number(batchSnap.data()?.qtyRemaining || 0);
+              const qtyReceived = Number(batchSnap.data()?.qtyReceived || liveQty);
+              const computedQty = Math.max(0, Math.min(qtyReceived, Number((liveQty + op.qtyDelta).toFixed(2))));
+              wb.update(batchRef, {
+                qtyRemaining: computedQty,
+                status: op.nextBatchStatus,
+                updatedAt: now,
+              });
+            }
+            wb.set(adjRef, {
+              productId: op.productId,
+              productName: op.productName,
+              batchId: op.batchId,
+              batchNumber: op.batchNumber,
+              branchId: op.branchId,
+              branchName: op.branchName,
+              qtyDelta: op.qtyDelta,
+              reason: op.reason,
+              notes: op.notes,
+              performedByUid: staffProfile.uid,
+              performedByName: sanitizeString(op.performedByName || staffProfile.displayName, 120),
+              createdAt: now,
+            });
+            await wb.commit();
+          }
+          syncedCount++;
+        } else if (op.type === 'supplier_create') {
+          const supRef = scopedDoc(db, 'suppliers', op.supplierId, targetBusinessId);
+          const supSnap = await getDoc(supRef);
+          if (!supSnap.exists()) {
+            await setDoc(supRef, {
+              ...op.data,
+              createdByUid: staffProfile.uid,
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+          syncedCount++;
+        } else if (op.type === 'po_create') {
+          const poRef = scopedDoc(db, 'purchaseOrders', op.poId, targetBusinessId);
+          const poSnap = await getDoc(poRef);
+          if (!poSnap.exists()) {
+            await setDoc(poRef, {
+              poNumber: op.poNumber,
+              supplierId: op.supplierId,
+              supplierName: op.supplierName,
+              branchId: op.branchId,
+              branchName: op.branchName,
+              items: op.items,
+              totalCost: op.totalCost,
+              paidAmount: 0,
+              paymentStatus: 'unpaid',
+              expectedDate: op.expectedDate,
+              notes: op.notes,
+              status: 'ordered',
+              createdByUid: staffProfile.uid,
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+          syncedCount++;
+        } else if (op.type === 'po_cancel') {
+          const poRef = scopedDoc(db, 'purchaseOrders', op.poId, targetBusinessId);
+          const poSnap = await getDoc(poRef);
+          if (
+            poSnap.exists() &&
+            ['draft', 'ordered', 'partially_received'].includes(String(poSnap.data()?.status || ''))
+          ) {
+            await updateDoc(poRef, {
+              items: op.items,
+              totalCost: op.totalCost,
+              expectedDate: op.expectedDate,
+              notes: op.notes,
+              status: 'cancelled',
+              updatedAt: now,
+            });
+          }
+          syncedCount++;
+        } else if (op.type === 'po_receive_grn') {
+          const poRef = scopedDoc(db, 'purchaseOrders', op.poId, targetBusinessId);
+          const poSnap = await getDoc(poRef);
+          if (
+            poSnap.exists() &&
+            ['ordered', 'partially_received'].includes(String(poSnap.data()?.status || ''))
+          ) {
+            const wb = writeBatch(db);
+            wb.update(poRef, {
+              items: op.nextItems,
+              status: op.nextStatus,
+              notes: op.notes,
+              updatedAt: now,
+              ...(op.allFullyReceived ? { receivedAt: now } : {}),
+            });
+            for (const b of op.batchesToCreate) {
+              const batchRef = scopedDoc(db, 'batches', b.batchId, targetBusinessId);
+              const batchSnap = await getDoc(batchRef);
+              if (!batchSnap.exists()) {
+                wb.set(batchRef, {
+                  productId: b.productId,
+                  batchNumber: b.batchNumber,
+                  expiryDate: b.expiryDate,
+                  qtyReceived: b.qtyReceived,
+                  qtyRemaining: b.qtyReceived,
+                  costPrice: b.costPrice,
+                  sellingPrice: b.sellingPrice,
+                  supplierId: op.supplierId,
+                  poId: op.poId,
+                  branchId: op.branchId,
+                  branchName: op.branchName,
+                  status: b.status,
+                  createdByUid: staffProfile.uid,
+                  receivedAt: now,
+                  updatedAt: now,
+                });
+              }
+            }
+            await wb.commit();
+          }
+          syncedCount++;
+        } else if (op.type === 'supplier_payment') {
+          const payRef = scopedDoc(db, 'supplierPayments', op.paymentId, targetBusinessId);
+          const paySnap = await getDoc(payRef);
+          if (!paySnap.exists()) {
+            const wb = writeBatch(db);
+            wb.set(payRef, {
+              supplierId: op.supplierId,
+              supplierName: op.supplierName,
+              ...(op.poId ? { poId: op.poId, poNumber: op.poNumber || '' } : {}),
+              amount: op.amount,
+              paymentMethod: op.paymentMethod,
+              reference: op.reference,
+              dateStr: op.dateStr,
+              notes: op.notes,
+              branchId: op.branchId,
+              recordedByUid: staffProfile.uid,
+              recordedByName: sanitizeString(op.recordedByName || staffProfile.displayName, 120),
+              createdAt: now,
+            });
+            if (op.poId) {
+              const poRef = scopedDoc(db, 'purchaseOrders', op.poId, targetBusinessId);
+              const poSnap = await getDoc(poRef);
+              if (poSnap.exists() && poSnap.data()?.status !== 'cancelled') {
+                const poData = poSnap.data();
+                const nextPaid = Number((Number(poData?.paidAmount || 0) + op.amount).toFixed(2));
+                const totalCost = Number(poData?.totalCost || 0);
+                wb.update(poRef, {
+                  paidAmount: nextPaid,
+                  paymentStatus: nextPaid >= totalCost - 0.01 ? 'paid' : 'partial',
+                  updatedAt: now,
+                });
+              }
+            }
+            await wb.commit();
+          }
+          syncedCount++;
+        } else if (op.type === 'expense_create') {
+          const expRef = scopedDoc(db, 'expenses', op.expenseId, targetBusinessId);
+          const expSnap = await getDoc(expRef);
+          if (!expSnap.exists()) {
+            await setDoc(expRef, {
+              title: op.title,
+              category: op.category,
+              amount: op.amount,
+              paymentMethod: op.paymentMethod,
+              dateStr: op.dateStr,
+              notes: op.notes,
+              branchId: op.branchId,
+              branchName: op.branchName,
+              recordedByUid: staffProfile.uid,
+              recordedByName: sanitizeString(op.recordedByName || staffProfile.displayName, 120),
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+          syncedCount++;
+        } else if (op.type === 'settings_update') {
+          const wb = writeBatch(db);
+          if (staffProfile.role === 'admin' || staffProfile.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+            const { updatedAt: _omitUpdatedAt, ...cleanSettings } = op.settings;
+            wb.set(scopedDoc(db, 'settings', 'store', targetBusinessId), {
+              ...cleanSettings,
+              currency: 'KES',
+              updatedByUid: staffProfile.uid,
+              updatedAt: now,
+            });
+          }
+          if (op.personalDisplayName || op.personalPhotoUrl !== undefined) {
+            const staffPatch: Record<string, unknown> = { updatedAt: now };
+            if (op.personalDisplayName) {
+              staffPatch.displayName = sanitizeString(
+                op.personalDisplayName,
+                BLUEPRINT_LIMITS.displayNameMax
+              );
+            }
+            if (op.personalPhotoUrl !== undefined) {
+              staffPatch.photoUrl = sanitizeProductPhotoUrl(op.personalPhotoUrl);
+            }
+            wb.update(doc(db, 'staff', staffProfile.uid), staffPatch);
+          }
+          await wb.commit();
           syncedCount++;
         }
-      } catch {
+      } catch (err) {
+        if (!isNetworkOrOfflineError(err)) {
+          notify(
+            `Paused sync on queued ${op.type.replace(/_/g, ' ')}: ${
+              err instanceof Error ? err.message : 'permission or validation error'
+            }`,
+            'error'
+          );
+        }
         remaining.push(...queue.slice(i));
         break;
       }
     }
 
-    replaceOfflineQueue(remaining);
-    setOfflineQueue(remaining);
+    replaceOfflineQueue(remaining, targetBusinessId);
+    if (hydratedBusinessRef.current === targetBusinessId) {
+      setOfflineQueue(remaining);
+    }
     syncingRef.current = false;
     setSyncingQueue(false);
 
     if (syncedCount > 0) {
       notify(`Synced ${syncedCount} queued record(s) to Firestore.`, 'success');
     }
-  }, [isOffline, firebaseUser, staffProfile?.active, notify]);
+  }, [activeBusinessId, isOffline, firebaseUser, staffProfile, notify]);
 
   useEffect(() => {
     if (!isOffline && firebaseUser && staffProfile?.active && offlineQueue.length > 0) {
@@ -1295,11 +3217,15 @@ function ChemistPosApp() {
           revenue += s.grandTotal;
           vat += s.vatTotal;
           for (const item of s.items) {
-            cogs += (batchCostMap.get(item.batchId) ?? item.costPrice) * item.qty;
+            const unitCost =
+              Number(item.costPrice || 0) > 0
+                ? Number(item.costPrice)
+                : Number(batchCostMap.get(item.batchId) ?? 0);
+            cogs += unitCost * item.qty;
             unitsSold += item.qty;
           }
         }
-        const grossProfit = revenue - vat - cogs;
+        const grossProfit = revenue - cogs;
         const expensesTotal = todayExpenses.reduce((sum, e) => sum + e.amount, 0);
         const netProfit = grossProfit - expensesTotal;
 
@@ -1336,8 +3262,9 @@ function ChemistPosApp() {
         });
         const data = (await res.json().catch(() => ({}))) as { sent?: boolean };
         if (data.sent) {
-          await setDoc(doc(db, 'settings', 'store'), {
+          await setDoc(scopedDoc(db, 'settings', 'store', activeBusinessId), {
             pharmacyName: sanitizeString(settings.pharmacyName, BLUEPRINT_LIMITS.pharmacyNameMax),
+            industryId: settings.industryId || 'pharmacy',
             branchName: sanitizeString(settings.branchName, BLUEPRINT_LIMITS.branchNameMax),
             phone: sanitizeString(settings.phone, BLUEPRINT_LIMITS.phoneMax),
             address: sanitizeString(settings.address, BLUEPRINT_LIMITS.addressMax),
@@ -1361,6 +3288,10 @@ function ChemistPosApp() {
             autoReportTime: /^\d{2}:\d{2}$/.test(String(settings.autoReportTime || '20:00'))
               ? String(settings.autoReportTime)
               : '20:00',
+            businessDayEndTime: /^\d{2}:\d{2}$/.test(String(settings.businessDayEndTime || '23:59'))
+              ? String(settings.businessDayEndTime)
+              : '23:59',
+            autoPrintMpesaReceipt: settings.autoPrintMpesaReceipt !== false,
             lastAutoReportDate: todayKey,
             updatedByUid: staffProfile.uid,
             updatedAt: serverTimestamp(),
@@ -1397,9 +3328,9 @@ function ChemistPosApp() {
     const floatAmt = Math.max(0, Number(openingFloatInput) || 0);
     setOpeningShift(true);
     const shiftId = generateDocId('shf');
+    const createdAtIso = new Date().toISOString();
 
-    if (isOffline || !firebaseUser || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-      const createdAtIso = new Date().toISOString();
+    const queueLocalShift = (msg: string) => {
       const op: QueuedShiftOpenOp = {
         id: generateDocId('qop'),
         type: 'shift_open',
@@ -1407,37 +3338,29 @@ function ChemistPosApp() {
         shiftId,
         staffUid: activeStaff.uid,
         staffName: activeStaff.displayName,
+        branchId: operationalBranchId,
+        branchName: operationalBranchName,
         openingFloat: floatAmt,
       };
-      const localShift: Shift = {
-        id: shiftId,
-        staffUid: activeStaff.uid,
-        staffName: activeStaff.displayName,
-        openingFloat: floatAmt,
-        expectedCash: floatAmt,
-        cashSales: 0,
-        mpesaSales: 0,
-        cardSales: 0,
-        insuranceSales: 0,
-        salesCount: 0,
-        status: 'open',
-        openedAt: createdAtIso,
-        updatedAt: createdAtIso,
-      };
-      setOfflineQueue(enqueueOfflineOp(op));
-      setShifts((prev) => [localShift, ...prev]);
+      handleQueueOfflineOp(op);
       setOpenShiftModal(false);
+      notify(msg, 'info');
+    };
+
+    if (isOffline || !firebaseUser || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queueLocalShift(`Shift opened locally (${formatKES(floatAmt)}) — queued for sync.`);
       setOpeningShift(false);
-      notify(`Shift opened locally (${formatKES(floatAmt)}) — queued for sync.`, 'info');
       return;
     }
 
     const now = serverTimestamp();
 
     try {
-      await setDoc(doc(db, 'shifts', shiftId), {
+      await setDoc(scopedDoc(db, 'shifts', shiftId, activeBusinessId), {
         staffUid: activeStaff.uid,
         staffName: activeStaff.displayName,
+        branchId: operationalBranchId,
+        branchName: sanitizeString(operationalBranchName, BLUEPRINT_LIMITS.branchNameMax),
         openingFloat: floatAmt,
         expectedCash: floatAmt,
         cashSales: 0,
@@ -1450,13 +3373,99 @@ function ChemistPosApp() {
         updatedAt: now,
       });
       setOpenShiftModal(false);
-      notify(`Register shift opened with ${formatKES(floatAmt)} float.`, 'success');
+      notify(`Register shift opened (${operationalBranchName}) with ${formatKES(floatAmt)} float.`, 'success');
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `shifts/${shiftId}`);
+      if (isNetworkOrOfflineError(error)) {
+        queueLocalShift(`Connection interrupted — shift opened locally (${formatKES(floatAmt)}) & queued for sync.`);
+      } else {
+        handleFirestoreError(error, OperationType.CREATE, `shifts/${shiftId}`);
+      }
     } finally {
       setOpeningShift(false);
     }
   };
+
+  // Automatic register session helper for Standard Plan (where Premium Shift Cash-Up modal is not required)
+  const ensureBasicRegisterShift = useCallback(async (): Promise<Shift | null> => {
+    if (activeShift) return activeShift;
+    if (!activeStaff) return null;
+
+    const shiftId = generateDocId('shf');
+    const createdAtIso = new Date().toISOString();
+    const localShift: Shift = {
+      id: shiftId,
+      staffUid: activeStaff.uid,
+      staffName: activeStaff.displayName,
+      branchId: operationalBranchId,
+      branchName: operationalBranchName,
+      openingFloat: 0,
+      expectedCash: 0,
+      cashSales: 0,
+      mpesaSales: 0,
+      cardSales: 0,
+      insuranceSales: 0,
+      salesCount: 0,
+      status: 'open',
+      openedAt: createdAtIso,
+      updatedAt: createdAtIso,
+    };
+
+    if (isOffline || !firebaseUser || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      const op: QueuedShiftOpenOp = {
+        id: generateDocId('qop'),
+        type: 'shift_open',
+        createdAtIso,
+        shiftId,
+        staffUid: activeStaff.uid,
+        staffName: activeStaff.displayName,
+        branchId: operationalBranchId,
+        branchName: operationalBranchName,
+        openingFloat: 0,
+      };
+      handleQueueOfflineOp(op);
+      return localShift;
+    }
+
+    try {
+      const now = serverTimestamp();
+      await setDoc(scopedDoc(db, 'shifts', shiftId, activeBusinessId), {
+        staffUid: activeStaff.uid,
+        staffName: activeStaff.displayName,
+        branchId: operationalBranchId,
+        branchName: sanitizeString(operationalBranchName, BLUEPRINT_LIMITS.branchNameMax),
+        openingFloat: 0,
+        expectedCash: 0,
+        cashSales: 0,
+        mpesaSales: 0,
+        cardSales: 0,
+        insuranceSales: 0,
+        salesCount: 0,
+        status: 'open',
+        openedAt: now,
+        updatedAt: now,
+      });
+      setRawShifts((prev) => [localShift, ...prev]);
+      return localShift;
+    } catch (error) {
+      if (isNetworkOrOfflineError(error)) {
+        const op: QueuedShiftOpenOp = {
+          id: generateDocId('qop'),
+          type: 'shift_open',
+          createdAtIso,
+          shiftId,
+          staffUid: activeStaff.uid,
+          staffName: activeStaff.displayName,
+          branchId: operationalBranchId,
+          branchName: operationalBranchName,
+          openingFloat: 0,
+        };
+        handleQueueOfflineOp(op);
+        return localShift;
+      }
+      handleFirestoreError(error, OperationType.CREATE, `shifts/${shiftId}`);
+      return null;
+    }
+  }, [activeBusinessId, activeShift, activeStaff, operationalBranchId, operationalBranchName, isOffline, firebaseUser, handleQueueOfflineOp]);
 
   const handleLoadRxToPos = (rx: Prescription) => {
     setLinkedRxId(rx.id);
@@ -1465,7 +3474,7 @@ function ChemistPosApp() {
     for (const it of rx.items) {
       const prod = products.find((p) => p.id === it.productId);
       if (!prod) continue;
-      const fefo = getFefoBatches(prod.id, batches);
+      const fefo = getFefoBatches(prod.id, branchScopedBatches);
       if (fefo.length === 0) {
         notify(`Out of stock for ${prod.brandName}.`, 'error');
         continue;
@@ -1486,7 +3495,7 @@ function ChemistPosApp() {
   };
 
   const handleQuickAddToPos = (product: Product) => {
-    const fefo = getFefoBatches(product.id, batches);
+    const fefo = getFefoBatches(product.id, branchScopedBatches);
     const targetBatch = fefo[0];
     if (!targetBatch) {
       notify(`No sellable stock available for ${product.brandName}.`, 'error');
@@ -1520,25 +3529,267 @@ function ChemistPosApp() {
     notify(`Added ${product.brandName} to Counter Sale cart.`, 'success');
   };
 
+  const handleExecuteAiSaleDraft = (draft: AiSaleDraft): boolean => {
+    const canDiscount = activeStaff ? canApplySaleDiscount(activeStaff.role) : false;
+    const resolved = resolveSaleDraftAgainstStore({
+      draft,
+      existingCart: cart,
+      products,
+      batches: branchScopedBatches,
+      patients,
+      canDiscount,
+    });
+
+    if (resolved.addedLines.length === 0) {
+      if (resolved.warnings.length > 0) {
+        notify(resolved.warnings[0], 'error');
+      } else if (resolved.missingItems.length > 0) {
+        notify(`Could not find in-stock item(s): ${resolved.missingItems.join(', ')}.`, 'error');
+      } else {
+        notify('No sellable items matched that sale request.', 'error');
+      }
+      return false;
+    }
+
+    setCart(resolved.nextCart);
+    if (resolved.matchedCustomer) {
+      setSelectedPatientId(resolved.matchedCustomer.id);
+    }
+    setActiveNav('pos');
+    if (draft.openCheckout !== false) {
+      setPendingAiCheckout({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        paymentMethod: draft.paymentMethod,
+        cashTendered: draft.cashTendered,
+        openCheckout: true,
+      });
+      setAiGuideOpen(false);
+    }
+
+    const totalItems = resolved.addedLines.reduce((sum, l) => sum + l.qty, 0);
+    const summaryMsg = `Staged ${totalItems} unit(s) in POS (${formatKES(resolved.estimatedTotalKes)})${
+      draft.openCheckout !== false ? ' · Review & complete checkout' : ''
+    }.`;
+    notify(summaryMsg, 'success');
+
+    if (resolved.warnings.length > 0) {
+      notify(resolved.warnings[0], 'info');
+    } else if (resolved.missingItems.length > 0) {
+      notify(`Skipped unavailable item(s): ${resolved.missingItems.join(', ')}.`, 'info');
+    }
+    return true;
+  };
+
   const handleQuickSeed = async () => {
     if (!activeStaff || activeStaff.role !== 'admin' || isOffline) return;
     setSeeding(true);
     try {
-      await seedSamplePharmacyData(activeStaff.uid, activeStaff.displayName);
-      notify('Sample Kenyan chemist catalog, batches, patients, and Rx loaded.', 'success');
+      await seedSamplePharmacyData(activeStaff.uid, activeStaff.displayName, activeBusinessId);
+      notify('Sample catalog, batches, customers, and records loaded.', 'success');
     } finally {
       setSeeding(false);
     }
   };
 
   const handleSignOut = async () => {
+    signedOutExplicitlyRef.current = true;
+    setSignedOutExplicitly(true);
+    clearSheetsAccessToken();
     markStaffLoggedOut(activeStaff?.uid);
     clearAllSessionProgress();
     setOfflineStaffProfile(null);
+    setStaffProfile(null);
     if (firebaseUser) {
       await signOut(auth);
     }
   };
+
+  const handleWorkspaceReset = useCallback(() => {
+    setActiveTenantBusinessId(LEGACY_ROOT_BUSINESS_ID);
+    setActiveBusinessId(LEGACY_ROOT_BUSINESS_ID);
+    hydratedBusinessRef.current = LEGACY_ROOT_BUSINESS_ID;
+    setRawSettings(DEFAULT_SETTINGS);
+    setBranches([]);
+    setBranchTransfers([]);
+    setActiveBranchId(MAIN_BRANCH_ID);
+    setRawProducts([]);
+    setRawBatches([]);
+    setRawPatients([]);
+    setRawPrescriptions([]);
+    setRawSales([]);
+    setRawShifts([]);
+    setRawExpenses([]);
+    setRawDailyClosures([]);
+    setRawSuppliers([]);
+    setRawPurchaseOrders([]);
+    setRawSupplierPayments([]);
+    setRawAdjustments([]);
+    setMpesaTransactions([]);
+    setNotifications([]);
+    setAuditLogs([]);
+    setStaffInvites([]);
+    if (activeStaff) {
+      setStaffList((prev) => prev.filter((s) => s.uid === activeStaff.uid));
+    }
+    setSubscription(null);
+    setBillingSnapshot(null);
+    setBillingInvoices([]);
+    setMpesaConfig(null);
+    setEtimsConfig(null);
+    setCart([]);
+    setSelectedPatientId('');
+    setLinkedRxId('');
+    setHeldCarts([]);
+    setPrintSale(null);
+    setInspectedProduct(null);
+    setOfflineQueue([]);
+    subscriptionSyncedKeyRef.current = '';
+    initialLowStockNotifiedRef.current = false;
+    setActiveNav('home');
+  }, [
+    activeStaff,
+    setActiveBranchId,
+    setActiveNav,
+    setCart,
+    setHeldCarts,
+    setInspectedProduct,
+    setLinkedRxId,
+    setPrintSale,
+    setSelectedPatientId,
+  ]);
+
+  const businessesList: BusinessAccount[] = useMemo(() => {
+    const hasLegacy = businessesDocs.some((b) => b.id === LEGACY_ROOT_BUSINESS_ID);
+    const merged: BusinessAccount[] = [...businessesDocs];
+    if (!hasLegacy && activeStaff) {
+      const legacySnapshot = !isRootLegacyBusiness(activeBusinessId)
+        ? loadOfflineSnapshot(LEGACY_ROOT_BUSINESS_ID)
+        : null;
+      const legacyName = isRootLegacyBusiness(activeBusinessId)
+        ? settings.pharmacyName || 'Insight Health'
+        : legacySnapshot?.settings?.pharmacyName || 'Insight Health (Primary)';
+      const legacyIndustry = isRootLegacyBusiness(activeBusinessId)
+        ? settings.industryId || 'pharmacy'
+        : legacySnapshot?.settings?.industryId || 'pharmacy';
+      merged.unshift({
+        id: LEGACY_ROOT_BUSINESS_ID,
+        name: legacyName,
+        industryId: legacyIndustry,
+        ownerUid: activeStaff.uid,
+        ownerName: activeStaff.displayName,
+        ownerEmail: activeStaff.email,
+        phone: isRootLegacyBusiness(activeBusinessId) ? settings.phone : legacySnapshot?.settings?.phone,
+        address: isRootLegacyBusiness(activeBusinessId) ? settings.address : legacySnapshot?.settings?.address,
+        mainBranchName: isRootLegacyBusiness(activeBusinessId)
+          ? settings.branchName || 'Main Branch'
+          : legacySnapshot?.settings?.branchName || 'Main Branch',
+        status: 'active',
+        isDefaultLegacy: true,
+      });
+    }
+    return merged.sort((a, b) => {
+      if (a.id === LEGACY_ROOT_BUSINESS_ID) return -1;
+      if (b.id === LEGACY_ROOT_BUSINESS_ID) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [
+    businessesDocs,
+    activeBusinessId,
+    settings.pharmacyName,
+    settings.industryId,
+    settings.phone,
+    settings.address,
+    settings.branchName,
+    activeStaff,
+  ]);
+
+  const activeBusiness =
+    businessesList.find((b) => b.id === activeBusinessId) || businessesList[0] || null;
+
+  const sheetsRealtime = useRealtimeSheetsSync({
+    accountUid: activeStaff?.uid || '',
+    activeBusinessId,
+    businessesList,
+    settings,
+    products,
+    batches,
+    sales,
+    patients,
+    expenses,
+    branches,
+    auditLogs,
+    isOffline,
+    onNotify: notify,
+  });
+
+  const activeIndustry = resolveIndustryDefinition(
+    settings.industryId || activeBusiness?.industryId || 'pharmacy'
+  );
+
+  useEffect(() => {
+    const industryKey = activeStaff?.active ? activeIndustry.id : 'pharmacy';
+    document.documentElement.dataset.industry = industryKey;
+    document.documentElement.dataset.theme = resolveActiveThemeKey(colorTheme, industryKey);
+    try {
+      localStorage.setItem(COLOR_THEME_STORAGE_KEY, colorTheme);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [activeStaff?.active, activeIndustry.id, colorTheme]);
+
+  const handleSwitchBusiness = useCallback(
+    (nextBusinessId: string) => {
+      const cleanId = setActiveTenantBusinessId(nextBusinessId);
+      if (cleanId === activeBusinessId) return;
+
+      const targetBiz = businessesList.find((b) => b.id === cleanId);
+      setCart([]);
+      setSelectedPatientId('');
+      setLinkedRxId('');
+      setHeldCarts([]);
+      setPrintSale(null);
+      setInspectedProduct(null);
+      setMpesaTransactions([]);
+      setNotifications([]);
+      setAuditLogs([]);
+      setBillingInvoices([]);
+      setBranchTransfers([]);
+      setActiveBranchId(MAIN_BRANCH_ID);
+      subscriptionSyncedKeyRef.current = '';
+      lastExpiryNotifKeyRef.current = '';
+      initialLowStockNotifiedRef.current = false;
+
+      const targetIndustry = targetBiz?.industryId || 'pharmacy';
+      if (activeNav === 'prescriptions' && targetIndustry !== 'pharmacy') {
+        setActiveNav('home');
+      }
+
+      hydrateOfflineCachedState(cleanId, {
+        name: targetBiz?.name,
+        industryId: targetIndustry,
+      });
+      setActiveBusinessId(cleanId);
+      if (targetBiz) {
+        const indDef = resolveIndustryDefinition(targetBiz.industryId);
+        notify(`Switched workspace to ${targetBiz.name} (${indDef.productIdentity}).`, 'success');
+      }
+    },
+    [
+      activeBusinessId,
+      activeNav,
+      businessesList,
+      hydrateOfflineCachedState,
+      notify,
+      setActiveBranchId,
+      setActiveNav,
+      setCart,
+      setHeldCarts,
+      setInspectedProduct,
+      setLinkedRxId,
+      setPrintSale,
+      setSelectedPatientId,
+    ]
+  );
 
   if (!activeStaff || !activeStaff.active) {
     return (
@@ -1570,22 +3821,45 @@ function ChemistPosApp() {
   }
 
   const isBootstrapAdminUser =
-    activeStaff.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+    activeStaff.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+    activeStaff.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  const isOwnerAdmin = isBootstrapAdminUser || activeStaff.role === 'admin';
+  const isAccountantRole = !isOwnerAdmin && activeStaff.role === 'accountant';
   const isPharmacistOrAdmin =
-    isBootstrapAdminUser || activeStaff.role === 'admin' || activeStaff.role === 'pharmacist';
-  const effectiveSubscription: SubscriptionPlan | null = isBootstrapAdminUser
-    ? {
-        plan: 'pro',
-        monthlyPriceKes: 20000,
-        status: 'active',
-        billingEmail: BOOTSTRAP_ADMIN_EMAIL,
-        mpesaPhone: subscription?.mpesaPhone || '',
-        lastPaymentRef: 'LIFETIME-PRO-OWNER',
-        nextBillingDate: '2099-12-31',
-        updatedByUid: activeStaff.uid,
-        updatedAt: subscription?.updatedAt || new Date().toISOString(),
+    isOwnerAdmin || activeStaff.role === 'pharmacist';
+  const isCashierOrAboveRole = isPharmacistOrAdmin || activeStaff.role === 'cashier';
+
+  const handleDashboardRoute = (route: DashboardQuickRoute) => {
+    if (route.view === 'inventory') {
+      if (!isPharmacistOrAdmin && !isAccountantRole) {
+        setActiveNav('pos');
+        return;
       }
-    : subscription;
+      setInventoryIntent({
+        tab: route.tab || 'all',
+        openAddProduct: isPharmacistOrAdmin ? Boolean(route.openAddProduct) : false,
+        nonce: Date.now(),
+      });
+      setActiveNav('inventory');
+      return;
+    }
+    if (route.view === 'patients') {
+      if (isAccountantRole) {
+        setActiveNav('analytics');
+        return;
+      }
+      if (route.openAddPatient) {
+        setPatientAddNonce((n) => n + 1);
+      }
+      setActiveNav('patients');
+      return;
+    }
+    if (route.view === 'pos' && isAccountantRole) {
+      setActiveNav('analytics');
+      return;
+    }
+    setActiveNav(route.view);
+  };
 
   const navItems: Array<{
     id: NavSection;
@@ -1594,34 +3868,134 @@ function ChemistPosApp() {
     count?: number;
     visible: boolean;
   }> = [
-    { id: 'home', label: 'Home', icon: Home, visible: true },
-    { id: 'pos', label: 'Counter Sale', icon: ShoppingCart, visible: true },
-    { id: 'prescriptions', label: 'Prescriptions', icon: ClipboardCheck, count: pendingRxCount, visible: true },
-    { id: 'patients', label: 'Patients', icon: HeartPulse, visible: true },
-    { id: 'inventory', label: 'Stock & Expiry', icon: Package, count: inventoryAlertCount, visible: true },
-    { id: 'suppliers', label: 'Suppliers & POs', icon: Truck, visible: isPharmacistOrAdmin },
-    { id: 'shifts', label: 'Shifts & Sales', icon: Receipt, visible: true },
-    { id: 'analytics', label: 'Reports & CSV', icon: BarChart3, visible: true },
-    { id: 'billing', label: 'Plans & Billing', icon: CreditCard, visible: true },
-    { id: 'settings', label: 'Settings & Staff', icon: Settings, visible: true },
+    { id: 'home', label: 'Dashboard', icon: Home, visible: true },
+    { id: 'pos', label: 'New Sale', icon: ShoppingCart, visible: isCashierOrAboveRole },
+    {
+      id: 'inventory',
+      label: activeIndustry.itemNounPlural,
+      icon: Package,
+      count: inventoryAlertCount,
+      visible: isPharmacistOrAdmin || isAccountantRole,
+    },
+    {
+      id: 'prescriptions',
+      label: 'Prescriptions',
+      icon: ClipboardCheck,
+      count: pendingRxCount,
+      visible: activeIndustry.id === 'pharmacy' && isCashierOrAboveRole,
+    },
+    {
+      id: 'patients',
+      label: activeIndustry.id === 'pharmacy' ? 'Customers' : `${activeIndustry.customerNoun}s`,
+      icon: HeartPulse,
+      visible: isCashierOrAboveRole,
+    },
+    {
+      id: 'requested',
+      label: 'Requested Goods',
+      icon: BookmarkPlus,
+      visible: isCashierOrAboveRole || isAccountantRole,
+    },
+    {
+      id: 'suppliers',
+      label: 'Suppliers & Purchases',
+      icon: Truck,
+      visible: isPharmacistOrAdmin || isAccountantRole,
+    },
+    { id: 'shifts', label: 'Sales History', icon: Receipt, visible: true },
+    {
+      id: 'analytics',
+      label: 'Reports & Analytics',
+      icon: BarChart3,
+      visible: isPharmacistOrAdmin || isAccountantRole,
+    },
+    {
+      id: 'insight_online',
+      label: 'Insight Online',
+      icon: Globe,
+      visible: isOwnerAdmin || isPharmacistOrAdmin,
+    },
+    { id: 'billing', label: 'Billing & Plans', icon: CreditCard, visible: isOwnerAdmin || isAccountantRole },
+    { id: 'settings', label: 'Settings', icon: Settings, visible: isOwnerAdmin },
   ];
+  const visibleNavItems = navItems.filter((n) => n.visible);
+  const posShortcutIdx = visibleNavItems.findIndex((n) => n.id === 'pos');
+  const posShortcutHint = posShortcutIdx >= 0 && posShortcutIdx < 9 ? `Ctrl+Shift+${posShortcutIdx + 1}` : null;
+  navShortcutRef.current = {
+    visibleIds: visibleNavItems.map((n) => n.id),
+    canOpenShift: canManageShifts,
+    hasActiveShift: Boolean(activeShift),
+  };
 
-  const activeTitle = navItems.find((n) => n.id === activeNav)?.label || 'Home';
+  const userInitials = (activeStaff.displayName || activeStaff.email || 'IP')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('');
 
   const printPatient = printSale?.patientId
     ? patients.find((p) => p.id === printSale.patientId) || null
     : null;
 
+  const isWorkspaceSuspended = Boolean(
+    activeBusiness?.status === 'suspended' || effectiveSubscription?.suspended
+  );
+
+  if (previewStoreSlug) {
+    return (
+      <InsightOnlineStorefrontView
+        slug={previewStoreSlug}
+        fallbackBusinessId={activeBusinessId}
+        fallbackBusinessName={settings.pharmacyName}
+        fallbackIndustryId={activeIndustry.id}
+        onExitPreview={() => setPreviewStoreSlug(null)}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
-      {/* Left Sidebar Navigation (Desktop) */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transition-transform lg:translate-x-0 lg:static ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+    <ProductIndustryProvider value={activeIndustry.id}>
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F4F7FB] dark:bg-slate-950 text-[#102A43] dark:text-slate-100 flex flex-col">
+      {/* Platform-Controlled Top Product Identity Bar (Always visible, locked by Super Admin) */}
+      <div
+        className="sticky top-0 z-50 h-8 px-4 sm:px-6 flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase shrink-0 text-white border-b border-white/10"
+        style={{ backgroundColor: 'var(--brand-topbar)' }}
       >
-        {/* Brand with Custom Blue Cross + Stethoscope Icon */}
-        <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-extrabold tracking-[0.14em] text-white whitespace-nowrap">
+            {activeIndustry.productIdentity}
+          </span>
+          <span className="hidden sm:inline text-white/40">·</span>
+          <span className="hidden sm:inline text-[10px] font-medium tracking-normal normal-case text-white/80 truncate">
+            {activeIndustry.taglineSubtitle}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wide ${activeIndustry.badgeClass}`}>
+            {activeIndustry.parentBrand}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-x-clip flex">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Left Collapsible Sidebar Navigation */}
+      <aside
+        className={`fixed top-8 bottom-0 left-0 z-50 bg-white dark:bg-slate-900 border-r border-[#E5EAF0] dark:border-slate-800 flex flex-col transition-all duration-200 lg:z-auto lg:translate-x-0 lg:static ${
+          sidebarCollapsed ? 'lg:w-20 w-64' : 'w-64'
+        } ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
+      >
+        {/* Upper-Left Business Trading Name + Welcome User Greeting */}
+        <div className="min-h-16 py-2 px-4 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -1630,51 +4004,119 @@ function ChemistPosApp() {
             }}
             className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
           >
-            <BrandLogo size="sm" logoUrl={settings.logoUrl} alt={settings.pharmacyName} />
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 dark:text-slate-100 font-display truncate">
-                {settings.pharmacyName}
+            <BrandLogo
+              size="sm"
+              logoUrl={settings.logoUrl}
+              alt={settings.pharmacyName || activeIndustry.productIdentity}
+              industryId={activeIndustry.id}
+            />
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold text-[#102A43] dark:text-white font-display uppercase tracking-tight truncate">
+                  {settings.pharmacyName || activeBusiness?.name || 'Insight Health'}
+                </div>
+                <div className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
+                  Welcome, {activeStaff.displayName}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{settings.branchName}</div>
-            </div>
+            )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            className="hidden lg:inline-flex p-1.5 text-[#64748B] hover:text-[#1565C0] hover:bg-[#F4F7FB] dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
+
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-1.5 text-slate-500 cursor-pointer"
+            className="lg:hidden p-1.5 text-[#64748B] cursor-pointer"
+            aria-label="Close navigation menu"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Instant Zero-Logout Business Switcher Control */}
+        <div className="px-3 py-2 border-b border-[#E5EAF0] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-950/60 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setBusinessSwitcherOpen(true);
+              setMobileMenuOpen(false);
+            }}
+            title="Switch or register business workspace without logging out"
+            className={`w-full flex items-center ${
+              sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3'
+            } py-2 bg-white dark:bg-slate-900 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Building2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand-primary)' }} />
+              {!sidebarCollapsed && (
+                <span className="text-[11px] font-bold text-[#102A43] dark:text-slate-100 truncate">
+                  Switch Business ({businessesList.length})
+                </span>
+              )}
+            </span>
+            {!sidebarCollapsed && <ChevronDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />}
+          </button>
+        </div>
+
         {/* Navigation Links */}
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems
-            .filter((n) => n.visible)
-            .map((item) => {
+          {visibleNavItems.map((item, navIdx) => {
               const Icon = item.icon;
               const isActive = activeNav === item.id;
+              const shortcutLabel = navIdx < 9 ? `Ctrl+Shift+${navIdx + 1}` : undefined;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  title={shortcutLabel ? `${item.label} (${shortcutLabel})` : item.label}
                   onClick={() => {
                     setActiveNav(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  style={isActive ? { backgroundColor: 'var(--brand-primary)' } : undefined}
+                  className={`group w-full flex items-center ${
+                    sidebarCollapsed ? 'lg:justify-center lg:px-2' : 'justify-between px-3.5'
+                  } py-2.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-semibold border border-blue-200 dark:border-blue-800'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white border border-transparent'
+                      ? 'text-white'
+                      : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 hover:text-[#102A43] dark:hover:text-white'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-                    <Icon className={`w-4 h-4 ${isActive ? 'text-blue-700 dark:text-blue-400' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5 whitespace-nowrap min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-[#64748B] dark:text-slate-400'}`} />
+                    <span className={sidebarCollapsed ? 'lg:hidden truncate' : 'truncate'}>{item.label}</span>
                   </span>
-                  {item.count !== undefined && item.count > 0 && (
-                    <span className="font-mono-num text-[11px] font-bold text-blue-700 dark:text-blue-400">
-                      {item.count}
+                  {!sidebarCollapsed && (
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {item.count !== undefined && item.count > 0 && (
+                        <span
+                          className={`font-mono-num text-[11px] font-bold ${
+                            isActive ? 'text-white/90' : 'text-[#1565C0] dark:text-blue-400'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                      {shortcutLabel && (
+                        <kbd
+                          className={`hidden group-hover:inline-block group-focus-visible:inline-block px-1 py-0.5 text-[9px] font-mono-num rounded border ${
+                            isActive
+                              ? 'bg-white/15 border-white/25 text-white/90'
+                              : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {shortcutLabel}
+                        </kbd>
+                      )}
                     </span>
                   )}
                 </button>
@@ -1683,54 +4125,502 @@ function ChemistPosApp() {
         </nav>
 
         {/* Staff Footer */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70">
-          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">{activeStaff.displayName}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 capitalize mt-0.5 truncate">
-            {activeStaff.role} · {activeStaff.email}
-          </div>
+        <div className="p-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] border-t border-[#E5EAF0] dark:border-slate-800 bg-[#F4F7FB]/70 dark:bg-slate-950/70 shrink-0">
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2.5 min-w-0">
+              {(() => {
+                const avatarSrc = sanitizeProductPhotoUrl(activeStaff.photoUrl || firebaseUser?.photoURL || '');
+                return avatarSrc ? (
+                  <img
+                    src={avatarSrc}
+                    alt={activeStaff.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-full object-cover border border-[#E5EAF0] dark:border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <div
+                    className="w-8 h-8 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: 'var(--brand-primary)' }}
+                  >
+                    {userInitials || 'IP'}
+                  </div>
+                );
+              })()}
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#102A43] dark:text-slate-100 truncate">
+                  {activeStaff.displayName}
+                </div>
+                <div className="text-[11px] text-[#64748B] dark:text-slate-400 capitalize mt-0.5 truncate">
+                  {activeStaff.role} · {activeStaff.email}
+                </div>
+              </div>
+            </div>
+          )}
           <button
             type="button"
             onClick={handleSignOut}
-            className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors cursor-pointer"
+            title="Sign Out"
+            className={`${
+              sidebarCollapsed ? 'lg:px-2' : 'mt-3 px-3'
+            } w-full inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold text-[#102A43] dark:text-slate-300 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer`}
           >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Sign Out</span>
           </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Persistent Top Header: Brand/Breadcrumb Left — Status Dot + Notifications + Search Stock + Shift + Theme + Settings Right */}
-        <header className="min-h-16 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-20">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex-1 min-w-0 max-w-full overflow-x-clip flex flex-col">
+        {/* Top Navigation Bar */}
+        <header className="min-h-14 lg:min-h-16 py-2 bg-white dark:bg-slate-900 border-b border-[#E5EAF0] dark:border-slate-800 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0 sticky top-8 z-20">
+          {/* Left: Mobile Drawer Trigger + Optional Back + Clean Business Title */}
+          <div className="flex items-center gap-2 min-w-0 flex-1 lg:hidden">
+            {activeNav !== 'home' && (
+              <button
+                type="button"
+                onClick={handleGoBack}
+                className="w-9 h-9 flex items-center justify-center bg-[#EFF6FF] dark:bg-blue-950/70 text-[#1565C0] dark:text-blue-300 border border-[#BFDBFE] dark:border-blue-800 rounded-xl cursor-pointer shrink-0"
+                aria-label="Go back"
+                title="Go back"
+              >
+                <ArrowLeft className="w-4 h-4 stroke-[2.5]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="w-9 h-9 flex items-center justify-center text-[#102A43] dark:text-slate-200 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 rounded-xl cursor-pointer shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="lg:hidden">
-              <BrandLogo size="sm" logoUrl={settings.logoUrl} alt={settings.pharmacyName} />
+            <BrandLogo
+              size="sm"
+              logoUrl={settings.logoUrl}
+              alt={settings.pharmacyName}
+              industryId={activeIndustry.id}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="font-display text-sm font-extrabold text-[#102A43] dark:text-white truncate leading-tight">
+                {settings.pharmacyName}
+              </div>
+              {isPharmacistOrAdmin && canMultiBranch ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBranchSearchQuery('');
+                    setBranchDropdownOpen(true);
+                  }}
+                  aria-label="Select active branch"
+                  className="inline-flex items-center gap-1 max-w-full text-[11px] font-semibold text-[#1565C0] dark:text-blue-400 hover:underline leading-tight cursor-pointer"
+                >
+                  <Building2 className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {activeBranchId === 'all' ? 'All Branches' : operationalBranchName}
+                  </span>
+                  <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
+                </button>
+              ) : (
+                <div className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate leading-tight">
+                  {activeBranchId === 'all' ? 'All Branches' : operationalBranchName}
+                </div>
+              )}
             </div>
-            <h1 className="font-display text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
-              <span className="hidden sm:inline">{settings.pharmacyName}</span>
-              <span className="hidden sm:inline text-slate-400 font-normal mx-1.5">/</span>
-              <span>{activeTitle}</span>
-            </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Subtle Offline / Online Status Dot */}
-            <div
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+          {/* Mobile Searchable Branch Picker Sheet */}
+          {isPharmacistOrAdmin && canMultiBranch && branchDropdownOpen && (
+            <div className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-[#102A43]/50 backdrop-blur-[1px]">
+              <div
+                className="flex-1"
+                onClick={() => setBranchDropdownOpen(false)}
+              />
+              <div className="bg-white dark:bg-slate-900 rounded-t-2xl border-t border-[#E5EAF0] dark:border-slate-800 shadow-2xl max-h-[80vh] flex flex-col overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Building2 className="w-4 h-4 text-[#1565C0] dark:text-blue-400 shrink-0" />
+                    <span className="font-display text-sm font-bold text-[#102A43] dark:text-white truncate">
+                      Switch Branch
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBranchDropdownOpen(false)}
+                    aria-label="Close branch picker"
+                    className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F4F7FB] dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-3 border-b border-[#E5EAF0] dark:border-slate-800">
+                  <div className="relative flex items-center">
+                    <Search className="w-4 h-4 text-[#64748B] absolute left-3 pointer-events-none" />
+                    <input
+                      type="text"
+                      autoFocus
+                      value={branchSearchQuery}
+                      onChange={(e) => setBranchSearchQuery(e.target.value)}
+                      placeholder="Search branches by name, code, or address…"
+                      aria-label="Search branches"
+                      className="w-full pl-9 pr-9 py-2.5 text-sm bg-[#F4F7FB] dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 rounded-xl text-[#102A43] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1565C0]"
+                    />
+                    {branchSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setBranchSearchQuery('')}
+                        aria-label="Clear branch search"
+                        className="absolute right-2.5 p-1 text-[#64748B] hover:text-[#102A43] dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="overflow-y-auto p-2 space-y-1 pb-6">
+                  {(!branchSearchQuery.trim() ||
+                    'all branches'.includes(branchSearchQuery.trim().toLowerCase())) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveBranchId('all');
+                        setBranchDropdownOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-3 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer ${
+                        activeBranchId === 'all'
+                          ? 'bg-[#EFF6FF] dark:bg-blue-950/60 text-[#1565C0] dark:text-blue-300 font-bold border border-[#BFDBFE] dark:border-blue-800'
+                          : 'text-[#102A43] dark:text-slate-200 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-transparent'
+                      }`}
+                    >
+                      <span className="text-sm">All Branches ({availableBranches.length} total)</span>
+                      {activeBranchId === 'all' && (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-[#1565C0] dark:text-blue-400" />
+                      )}
+                    </button>
+                  )}
+                  {availableBranches
+                    .filter((b) => {
+                      const q = branchSearchQuery.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        b.name.toLowerCase().includes(q) ||
+                        (b.code || '').toLowerCase().includes(q) ||
+                        (b.address || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveBranchId(b.id);
+                          setBranchDropdownOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-3 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer ${
+                          activeBranchId === b.id
+                            ? 'bg-[#EFF6FF] dark:bg-blue-950/60 text-[#1565C0] dark:text-blue-300 font-bold border border-[#BFDBFE] dark:border-blue-800'
+                            : 'text-[#102A43] dark:text-slate-200 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-transparent'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold">{b.name}</div>
+                          {(b.code || b.address) && (
+                            <div className="text-xs text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                              {[b.code, b.address].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                        {activeBranchId === b.id && (
+                          <CheckCircle2 className="w-4 h-4 shrink-0 text-[#1565C0] dark:text-blue-400" />
+                        )}
+                      </button>
+                    ))}
+                  {availableBranches.filter((b) => {
+                    const q = branchSearchQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      b.name.toLowerCase().includes(q) ||
+                      (b.code || '').toLowerCase().includes(q) ||
+                      (b.address || '').toLowerCase().includes(q)
+                    );
+                  }).length === 0 && (
+                    <div className="px-3 py-6 text-center text-xs text-[#64748B] dark:text-slate-400">
+                      No branches match &ldquo;{branchSearchQuery}&rdquo;.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Left Group (Desktop PC): Spacious Search Bar + Searchable Branch Picker */}
+          <div className="hidden lg:flex items-center gap-3 flex-1 min-w-[440px]">
+            {/* Prominent Global Medicine Search Bar */}
+            <div className="relative flex-1 min-w-[260px] max-w-xl">
+              <div className="group relative flex items-center">
+                <Search className="w-4 h-4 text-[#1565C0] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={headerSearchQuery}
+                  onFocus={() => setHeaderSearchFocused(true)}
+                  onBlur={() => {
+                    window.setTimeout(() => setHeaderSearchFocused(false), 180);
+                  }}
+                  onChange={(e) => setHeaderSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && headerSearchResults.length > 0) {
+                      setInspectedProduct(headerSearchResults[0]);
+                      setHeaderSearchQuery('');
+                      setHeaderSearchFocused(false);
+                    }
+                  }}
+                  placeholder={`Search ${activeIndustry.itemNounPlural.toLowerCase()}, products or categories…`}
+                  aria-label={`Search ${activeIndustry.itemNounPlural.toLowerCase()}, products or categories`}
+                  className="w-full pl-10 pr-10 py-2.5 text-sm bg-[#F4F7FB] dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 rounded-xl text-[#102A43] dark:text-slate-100 placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#1565C0] focus:bg-white dark:focus:bg-slate-900 transition-colors"
+                />
+                {headerSearchQuery ? (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setHeaderSearchQuery('');
+                    }}
+                    className="absolute right-2.5 p-1 text-[#64748B] hover:text-[#102A43] dark:hover:text-white cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setGlobalSearchOpen(true)}
+                    className="absolute right-2 p-1.5 text-[10px] font-mono-num font-semibold text-[#64748B] dark:text-slate-300 hover:text-[#1565C0] cursor-pointer rounded-md"
+                    title="Open full stock search (Ctrl+K)"
+                    aria-label="Open full stock search"
+                  >
+                    <kbd className="hidden group-hover:inline-block group-focus-within:inline-block px-1.5 py-0.5 bg-white dark:bg-slate-700 border border-[#E5EAF0] dark:border-slate-600 rounded">
+                      Ctrl+K
+                    </kbd>
+                  </button>
+                )}
+              </div>
+
+              {headerSearchFocused && headerSearchQuery.trim().length > 0 && (
+                <div className="absolute left-0 right-0 mt-2 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-xl shadow-lg z-40 overflow-hidden">
+                  {headerSearchResults.length === 0 ? (
+                    <div className="px-4 py-5 text-center text-xs text-[#64748B] dark:text-slate-400 space-y-2">
+                      <div>
+                        No active {activeIndustry.itemNounPlural.toLowerCase()} matched &ldquo;{headerSearchQuery}&rdquo;.
+                      </div>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setHeaderSearchQuery('');
+                          setHeaderSearchFocused(false);
+                          setActiveNav('requested');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#EFF6FF] dark:bg-blue-950/60 text-[#1565C0] dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-lg font-semibold cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        Record in Requested Goods
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="max-h-80 overflow-y-auto divide-y divide-[#E5EAF0] dark:divide-slate-800">
+                      {headerSearchResults.map((prod) => {
+                        const fefo = getFefoBatches(prod.id, branchScopedBatches);
+                        const stock = fefo.reduce((sum, b) => sum + b.qtyRemaining, 0);
+                        return (
+                          <button
+                            key={prod.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setInspectedProduct(prod);
+                              setHeaderSearchQuery('');
+                              setHeaderSearchFocused(false);
+                            }}
+                            className="w-full px-4 py-2.5 text-left hover:bg-[#F4F7FB] dark:hover:bg-slate-800 flex items-center justify-between gap-3 cursor-pointer"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <ProductImage
+                                product={prod}
+                                objectFit="contain"
+                                className="w-9 h-9 rounded-lg border border-[#E5EAF0] dark:border-slate-700 p-0.5 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#102A43] dark:text-white truncate">
+                                  {prod.brandName}
+                                </div>
+                                <div className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                                  {prod.genericName}
+                                  {prod.strength ? ` · ${prod.strength}` : ''} · {prod.category}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-mono-num text-xs font-bold text-[#1565C0] dark:text-blue-400">
+                                {formatKES(fefo[0]?.sellingPrice || prod.defaultSellingPrice)}
+                              </div>
+                              <div
+                                className={`font-mono-num text-[11px] font-semibold ${
+                                  stock === 0 ? 'text-[#E5484D]' : 'text-[#16A36A]'
+                                }`}
+                              >
+                                {stock === 0 ? 'Out of stock' : `${stock} left`}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Searchable Active Branch Selector (Desktop PC) */}
+            {isPharmacistOrAdmin && canMultiBranch ? (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBranchDropdownOpen((o) => !o);
+                    setBranchSearchQuery('');
+                  }}
+                  aria-label="Select active branch"
+                  className="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl border border-[#CBD5E1] dark:border-slate-700 bg-[#F4F7FB] dark:bg-slate-800/90 hover:border-[#1565C0] text-xs sm:text-sm font-semibold text-[#102A43] dark:text-slate-100 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  <Building2 className="w-4 h-4 text-[#1565C0] dark:text-blue-400 shrink-0" />
+                  <span className="max-w-[180px] truncate">
+                    {activeBranchId === 'all' ? 'All Branches' : operationalBranchName}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                </button>
+                {branchDropdownOpen && (
+                  <div className="hidden lg:block">
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setBranchDropdownOpen(false)}
+                    />
+                    <div className="absolute left-0 mt-2 w-72 max-w-[90vw] bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-xl shadow-xl z-40 overflow-hidden">
+                      <div className="p-2.5 border-b border-[#E5EAF0] dark:border-slate-800">
+                        <div className="relative flex items-center">
+                          <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 pointer-events-none" />
+                          <input
+                            type="text"
+                            autoFocus
+                            value={branchSearchQuery}
+                            onChange={(e) => setBranchSearchQuery(e.target.value)}
+                            placeholder="Search branches by name or code…"
+                            aria-label="Search branches"
+                            className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1565C0]"
+                          />
+                        </div>
+                      </div>
+                      <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5 text-xs">
+                        {(!branchSearchQuery.trim() ||
+                          'all branches'.includes(branchSearchQuery.trim().toLowerCase())) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveBranchId('all');
+                              setBranchDropdownOpen(false);
+                            }}
+                            className={`w-full px-3 py-2 rounded-lg text-left flex items-center justify-between gap-2 cursor-pointer ${
+                              activeBranchId === 'all'
+                                ? 'bg-[#EFF6FF] dark:bg-blue-950/60 text-[#1565C0] dark:text-blue-300 font-bold'
+                                : 'text-[#102A43] dark:text-slate-200 hover:bg-[#F4F7FB] dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span>All Branches</span>
+                            <span className="text-[10px] font-mono-num text-[#64748B]">
+                              {availableBranches.length} total
+                            </span>
+                          </button>
+                        )}
+                        {availableBranches
+                          .filter((b) => {
+                            const q = branchSearchQuery.trim().toLowerCase();
+                            if (!q) return true;
+                            return (
+                              b.name.toLowerCase().includes(q) ||
+                              (b.code || '').toLowerCase().includes(q) ||
+                              (b.address || '').toLowerCase().includes(q)
+                            );
+                          })
+                          .map((b) => (
+                            <button
+                              key={b.id}
+                              type="button"
+                              onClick={() => {
+                                setActiveBranchId(b.id);
+                                setBranchDropdownOpen(false);
+                              }}
+                              className={`w-full px-3 py-2 rounded-lg text-left flex items-center justify-between gap-2 cursor-pointer ${
+                                activeBranchId === b.id
+                                  ? 'bg-[#EFF6FF] dark:bg-blue-950/60 text-[#1565C0] dark:text-blue-300 font-bold'
+                                  : 'text-[#102A43] dark:text-slate-200 hover:bg-[#F4F7FB] dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{b.name}</div>
+                                {(b.code || b.address) && (
+                                  <div className="text-[10px] text-[#64748B] dark:text-slate-400 truncate">
+                                    {[b.code, b.address].filter(Boolean).join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                              {activeBranchId === b.id && (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#1565C0] dark:text-blue-400" />
+                              )}
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl border border-[#CBD5E1] dark:border-slate-700 bg-[#F4F7FB] dark:bg-slate-800/90 text-xs sm:text-sm font-semibold text-[#102A43] dark:text-slate-200 whitespace-nowrap shrink-0">
+                <Building2 className="w-4 h-4 text-[#1565C0] dark:text-blue-400 shrink-0" />
+                <span>{operationalBranchName}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Right Controls: Clean icon set on Mobile, full controls on PC */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Mobile-only compact Search icon button */}
+            <button
+              type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              className="lg:hidden w-10 h-10 flex items-center justify-center text-[#102A43] dark:text-slate-200 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl cursor-pointer shrink-0"
+              aria-label="Search products"
+            >
+              <Search className="w-4.5 h-4.5 text-[#1565C0] dark:text-blue-400" />
+            </button>
+
+            {/* Live Firestore Connectivity & Sync Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                if (!isOffline && offlineQueue.length > 0 && !syncingQueue) {
+                  void syncOfflineQueue();
+                }
+              }}
+              disabled={isOffline || syncingQueue || offlineQueue.length === 0}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E5EAF0] dark:border-slate-700 bg-[#F4F7FB] dark:bg-slate-800/80 text-[11px] font-medium text-[#64748B] dark:text-slate-300 whitespace-nowrap ${
+                !isOffline && offlineQueue.length > 0 ? 'cursor-pointer hover:border-[#1565C0]' : 'cursor-default'
+              }`}
               title={
                 isOffline
-                  ? 'Offline Mode — Sales are queued locally for sync'
+                  ? 'Offline Mode — Changes queued locally for sync'
                   : syncingQueue
-                  ? 'Syncing queued sales to Firestore…'
+                  ? 'Syncing queued records to Firestore…'
+                  : offlineQueue.length > 0
+                  ? `Click to sync ${offlineQueue.length} pending record(s) now`
                   : 'Connected to Firestore Cloud'
               }
             >
@@ -1740,174 +4630,501 @@ function ChemistPosApp() {
                     ? 'bg-amber-500 animate-pulse'
                     : syncingQueue
                     ? 'bg-blue-500 animate-ping'
-                    : 'bg-emerald-500'
+                    : offlineQueue.length > 0
+                    ? 'bg-amber-500'
+                    : 'bg-[#16A36A]'
                 }`}
               />
-              <span className="hidden md:inline">{isOffline ? 'Offline Mode' : 'Online'}</span>
+              <span>
+                {isOffline
+                  ? 'Offline'
+                  : syncingQueue
+                  ? 'Syncing…'
+                  : offlineQueue.length > 0
+                  ? 'Sync Now'
+                  : 'Live Sync'}
+              </span>
               {offlineQueue.length > 0 && (
                 <span className="font-mono-num text-[10px] font-bold text-amber-700 dark:text-amber-400">
                   ({offlineQueue.length})
                 </span>
               )}
-            </div>
+            </button>
 
-            {/* Low Stock Notifications Bell */}
+            {/* Centralized Operational Notifications Bell */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setLowStockBellOpen((o) => !o)}
-                className="relative p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors cursor-pointer"
-                aria-label="Low stock notifications"
+                className="relative p-2 text-[#102A43] dark:text-slate-300 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
+                aria-label="Notifications centre"
                 title={
-                  lowStockItems.length > 0
-                    ? `${lowStockItems.length} low stock notification(s)`
-                    : 'No low stock alerts'
+                  unreadAlertsCount > 0
+                    ? `${unreadAlertsCount} unread operational alert(s)`
+                    : 'No unread alerts'
                 }
               >
-                <Bell className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-                {lowStockItems.length > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
-                    {lowStockItems.length > 99 ? '99+' : lowStockItems.length}
+                <Bell className="w-4 h-4 text-[#1565C0] dark:text-blue-400" />
+                {unreadAlertsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#E5484D] text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
+                    {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
                   </span>
                 )}
               </button>
 
               {lowStockBellOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg z-40 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      Low Stock Notifications ({lowStockItems.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setLowStockBellOpen(false)}
-                      className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                <div className="absolute right-0 mt-2 w-96 max-w-[92vw] bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl shadow-xl z-40 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[#102A43] dark:text-slate-100">
+                        Notifications Centre ({centralAlerts.length})
+                      </div>
+                      <div className="text-[11px] text-[#64748B] dark:text-slate-400">
+                        {unreadAlertsCount} unread · {activeBranchId === 'all' ? 'All Branches' : operationalBranchName}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {unreadAlertsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllAlertsRead}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#1565C0] dark:text-blue-400 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                          title="Mark all as read"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          Mark read
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setLowStockBellOpen(false)}
+                        className="p-1 text-[#64748B] hover:text-[#102A43] dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {lowStockItems.length === 0 ? (
-                      <div className="p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
-                        All active medicines are above reorder threshold.
+
+                  {/* Category Filters */}
+                  <div className="px-3 py-2 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center gap-1 overflow-x-auto bg-[#F4F7FB]/60 dark:bg-slate-950/60">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'stock', label: 'Stock' },
+                        { id: 'expiry', label: 'Expiry' },
+                        { id: 'payments', label: 'Payments' },
+                        { id: 'suppliers', label: 'Suppliers' },
+                        { id: 'shifts', label: 'Shifts' },
+                      ] as const
+                    ).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setNotifFilter(cat.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                          notifFilter === cat.id
+                            ? 'bg-[#1565C0] text-white'
+                            : 'text-[#64748B] dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-[#E5EAF0] dark:divide-slate-800">
+                    {filteredCentralAlerts.length === 0 ? (
+                      <div className="p-5 text-xs text-[#64748B] dark:text-slate-400 text-center">
+                        No alerts in this category.
                       </div>
                     ) : (
-                      lowStockItems.slice(0, 8).map((item) => (
+                      filteredCentralAlerts.slice(0, 15).map((alert) => (
                         <button
-                          key={item.product.id}
+                          key={alert.id}
                           type="button"
                           onClick={() => {
-                            setInspectedProduct(item.product);
+                            if (alert.product) {
+                              setInspectedProduct(alert.product);
+                            } else if (alert.targetNav === 'inventory' && alert.inventoryTab) {
+                              handleDashboardRoute({ view: 'inventory', tab: alert.inventoryTab });
+                            } else {
+                              setActiveNav(alert.targetNav);
+                            }
                             setLowStockBellOpen(false);
                           }}
-                          className="w-full px-4 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 flex items-center justify-between gap-2 cursor-pointer"
+                          className={`w-full px-4 py-2.5 text-left hover:bg-[#F4F7FB] dark:hover:bg-slate-800/70 flex items-start justify-between gap-2.5 cursor-pointer ${
+                            alert.unread ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+                          }`}
                         >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                              {item.product.brandName}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Reorder at {item.product.reorderLevel}
+                          <div className="flex items-start gap-2 min-w-0">
+                            <AlertTriangle
+                              className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                                alert.severity === 'critical'
+                                  ? 'text-[#E5484D]'
+                                  : alert.severity === 'warning'
+                                  ? 'text-[#F5A623]'
+                                  : 'text-[#1565C0]'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-[#102A43] dark:text-slate-100 truncate">
+                                {alert.title}
+                              </div>
+                              <div className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                                {alert.detail}
+                              </div>
                             </div>
                           </div>
                           <span
-                            className={`font-mono-num text-xs font-bold shrink-0 inline-flex items-center gap-1 ${
-                              item.sellable === 0 ? 'text-red-600' : 'text-amber-600'
+                            className={`font-mono-num text-[10px] font-bold shrink-0 px-1.5 py-0.5 rounded ${
+                              alert.severity === 'critical'
+                                ? 'bg-red-50 dark:bg-red-950/60 text-[#E5484D]'
+                                : alert.severity === 'warning'
+                                ? 'bg-amber-50 dark:bg-amber-950/60 text-[#D97706] dark:text-amber-400'
+                                : 'bg-blue-50 dark:bg-blue-950/60 text-[#1565C0] dark:text-blue-400'
                             }`}
                           >
-                            {item.sellable === 0 && <PackageX className="w-3.5 h-3.5" />}
-                            {item.sellable} left
+                            {alert.badge}
                           </span>
                         </button>
                       ))
                     )}
                   </div>
-                  <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800">
+                  <div className="px-4 py-2.5 bg-[#F4F7FB] dark:bg-slate-950 border-t border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between">
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveNav('inventory');
+                        handleDashboardRoute({ view: 'inventory', tab: 'low_stock' });
                         setLowStockBellOpen(false);
                       }}
-                      className="w-full text-center text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-[#1565C0] dark:text-blue-400 hover:underline cursor-pointer"
                     >
-                      Open Stock &amp; Expiry Radar →
+                      Low Stock Queue
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveNav('analytics');
+                        setLowStockBellOpen(false);
+                      }}
+                      className="text-xs font-semibold text-[#1565C0] dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Open BI Reports →
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Global Search Stock Button — Always Available Everywhere */}
+            {/* Global AI System Guide & Business Advisor Button */}
             <button
               type="button"
-              onClick={() => setGlobalSearchOpen(true)}
-              className="inline-flex items-center gap-2 px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              title="Search Stock Anywhere (Ctrl+K)"
+              onClick={() => setAiGuideOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 bg-[#EFF6FF] dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-[#1565C0] dark:text-blue-300 text-xs font-bold rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              aria-label="Open AI System Guide & Business Advisor"
+              title="AI System Guide & Business Advisor"
             >
-              <Search className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-              <span className="hidden sm:inline">Search Stock</span>
-              <span className="hidden md:inline text-[10px] font-mono-num text-slate-400 border border-slate-300 dark:border-slate-600 rounded px-1">
-                ⌘K
-              </span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">AI Guide</span>
             </button>
+
+            {/* Help & Quick Guide Button (PC header) */}
+            <button
+              type="button"
+              onClick={() => setHelpModalOpen(true)}
+              className="hidden lg:inline-flex items-center gap-1 p-2 text-[#102A43] dark:text-slate-300 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
+              aria-label="POS help and keyboard shortcuts"
+              title="Help & Keyboard Shortcuts (Shift+?)"
+            >
+              <HelpCircle className="w-4 h-4 text-[#1565C0] dark:text-blue-400" />
+            </button>
+
+            {/* Global One-Click New Sale CTA (PC header; mobile uses bottom bar & dashboard hero tile) */}
+            {activeNav !== 'pos' && isCashierOrAboveRole && (
+              <button
+                type="button"
+                onClick={() => setActiveNav('pos')}
+                className="group hidden lg:inline-flex items-center gap-1.5 px-3 py-2 bg-[#16A36A] hover:bg-[#128758] text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                title={posShortcutHint ? `Jump directly to New Sale (${posShortcutHint})` : 'Jump directly to New Sale terminal'}
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>New Sale</span>
+                {cart.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-mono-num">
+                    {Math.round(cart.reduce((s, l) => s + l.qty, 0) * 1000) / 1000}
+                  </span>
+                )}
+                {posShortcutHint && (
+                  <kbd className="hidden group-hover:inline-block group-focus-visible:inline-block px-1 py-0.5 text-[9px] font-mono-num font-bold bg-white/20 text-white rounded border border-white/25">
+                    {posShortcutHint}
+                  </kbd>
+                )}
+              </button>
+            )}
 
             {/* Register Shift Quick Status / CTA */}
             {activeShift ? (
               <button
                 type="button"
-                onClick={() => setActiveNav('shifts')}
-                className="hidden sm:inline-flex items-center gap-2 px-3 py-2 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-300 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => setActiveNav(canManageShifts ? 'shifts' : 'pos')}
+                className="hidden sm:inline-flex items-center gap-2 px-3 py-2 bg-[#EFF6FF] dark:bg-blue-950/60 hover:bg-blue-100 border border-blue-200 dark:border-blue-800 text-[#1565C0] dark:text-blue-300 text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Wallet className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                <Wallet className="w-3.5 h-3.5" />
                 <span className="font-mono-num">{formatKES(activeShift.expectedCash)}</span>
               </button>
-            ) : (
+            ) : canManageShifts ? (
               <button
                 type="button"
                 onClick={() => setOpenShiftModal(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                title="Open Shift (Shift+O)"
+                className="group hidden sm:inline-flex items-center gap-1.5 px-3 py-2 bg-[#1565C0] hover:bg-[#104E96] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Wallet className="w-3.5 h-3.5" />
-                Open Shift
+                <span>Open Shift</span>
+                <kbd className="hidden group-hover:inline-block group-focus-visible:inline-block px-1 py-0.5 text-[9px] font-mono-num font-bold bg-white/20 text-white rounded border border-white/25">
+                  Shift+O
+                </kbd>
               </button>
-            )}
+            ) : null}
+
+            {/* Quick Color Theme Picker Popover (PC header; Android accesses in Settings) */}
+            <div className="hidden lg:block">
+              <ColorThemePicker
+                variant="popover"
+                value={colorTheme}
+                activeIndustryId={activeIndustry.id}
+                onChange={(nextTheme) => {
+                  setColorTheme(nextTheme);
+                  notify(
+                    nextTheme === 'auto'
+                      ? `Color theme set to Auto (${activeIndustry.label}).`
+                      : `Color theme changed to ${getColorThemeOption(nextTheme).label}.`,
+                    'info'
+                  );
+                }}
+              />
+            </div>
 
             {/* Quick Light / Dark Mode Toggle */}
             <button
               type="button"
               onClick={() => setDarkMode((d) => !d)}
-              className="p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors cursor-pointer"
+              className="hidden sm:inline-flex p-2 text-[#102A43] dark:text-slate-300 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
               aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               title={darkMode ? 'Light Mode' : 'Dark Mode'}
             >
-              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-blue-700" />}
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#1565C0]" />}
             </button>
 
-            <PWAInstallButton variant="header" />
+            <button
+              type="button"
+              onClick={() => setActiveNav('insight_online')}
+              title="Open Insight Online Storefront & INSIGHT AI"
+              className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap border ${
+                activeNav === 'insight_online'
+                  ? 'bg-[#0D9488] text-white border-[#0D9488]'
+                  : 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Insight Online</span>
+              <span className="sm:hidden">Online</span>
+            </button>
 
-            {/* Upper-Right Settings Button */}
+            <div className="shrink-0">
+              <PWAInstallButton variant="header" />
+            </div>
+
+            {/* User Profile, Pharmacy Name & Role */}
             <button
               type="button"
               onClick={() => setActiveNav('settings')}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                activeNav === 'settings'
-                  ? 'bg-blue-700 border-blue-700 text-white'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-              aria-label="Open Settings"
-              title="Settings, Store Name, Staff & Appearance"
+              className="inline-flex items-center gap-2.5 p-1 lg:pl-1.5 lg:pr-3 lg:py-1.5 rounded-xl border border-[#E5EAF0] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap max-w-[230px] shrink-0"
+              title="My Profile, Photo & Settings"
             >
-              <Settings className="w-4 h-4" />
-              <span className="hidden md:inline">Settings</span>
+              {(() => {
+                const avatarSrc = sanitizeProductPhotoUrl(activeStaff.photoUrl || firebaseUser?.photoURL || '');
+                return avatarSrc ? (
+                  <img
+                    src={avatarSrc}
+                    alt={activeStaff.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full object-cover border border-[#E5EAF0] dark:border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <div
+                    className="w-7 h-7 rounded-lg text-white text-[11px] font-bold flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: 'var(--brand-primary)' }}
+                  >
+                    {userInitials || 'IP'}
+                  </div>
+                );
+              })()}
+              <div className="hidden md:block text-left min-w-0">
+                <div className="text-xs font-bold text-[#102A43] dark:text-white truncate">
+                  {settings.pharmacyName}
+                </div>
+                <div className="text-[10px] text-[#64748B] dark:text-slate-400 capitalize truncate">
+                  {activeStaff.role} · {activeStaff.displayName}
+                </div>
+              </div>
+            </button>
+
+            {/* Always-Visible Mobile Log Out Button */}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title="Log Out"
+              aria-label="Log Out"
+              className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>Log Out</span>
             </button>
           </div>
         </header>
 
-        {/* Main Workspace Canvas (padded bottom for Android nav bar) */}
-        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto space-y-5">
+        {/* Main Workspace Canvas (padded bottom for fixed Android nav bar) */}
+        <main className="flex-1 min-w-0 max-w-full overflow-x-clip p-4 sm:p-6 pb-28 lg:pb-8 max-w-[1440px] w-full mx-auto space-y-5">
+          {/* Clearly Visible Back Navigation Bar (Android & PC on every sub-page) */}
+          {activeNav !== 'home' && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 bg-white dark:bg-slate-900 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 text-[#1565C0] dark:text-blue-300 border-2 border-[#1565C0]/30 dark:border-blue-500/40 rounded-xl text-sm font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+                  aria-label="Go back to previous page"
+                >
+                  <ArrowLeft className="w-4 h-4 stroke-[2.5] shrink-0" />
+                  <span>Back</span>
+                </button>
+                <span className="text-xs font-semibold text-[#64748B] dark:text-slate-400 truncate">
+                  {navItems.find((n) => n.id === activeNav)?.label || ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveNav('home')}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-white dark:bg-slate-900 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 text-[#64748B] dark:text-slate-300 border border-[#E5EAF0] dark:border-slate-700 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                aria-label="Go to Dashboard Home"
+              >
+                <Home className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Home</span>
+              </button>
+            </div>
+          )}
+          {/* Suspended Workspace Notice */}
+          {isWorkspaceSuspended && (
+            <div className="rounded-xl border p-4 flex flex-wrap items-center justify-between gap-4 text-xs bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200">
+              <div className="flex items-start gap-3 min-w-0">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold">Business Workspace Suspended</div>
+                  <div className="mt-0.5 opacity-90">
+                    This workspace has been paused by Platform Administration. All sales, stock, and historical records remain safely preserved.
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('billing')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  Billing &amp; Support
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBusinessSwitcherOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-700 text-red-800 dark:text-red-200 font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  Switch Business
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Subscription Expiry & Renewal Alert Banner */}
+          {effectiveSubscription &&
+            effectiveReminderStage &&
+            activeNav !== 'billing' &&
+            !isWorkspaceSuspended &&
+            (effectiveReminderStage === 'expired' ||
+              dismissedExpiryStage !==
+                `${effectiveReminderStage}_${effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate}`) && (
+              <div
+                className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-4 text-xs ${
+                  effectiveReminderStage === 'expired' || effectiveReminderStage === '0d' || effectiveReminderStage === '1d'
+                    ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
+                    : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="font-bold">
+                      {effectiveReminderStage === 'expired'
+                        ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Expired`
+                        : effectiveReminderStage === '0d'
+                        ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Expires Today`
+                        : effectiveReminderStage === '1d'
+                        ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Expires Tomorrow`
+                        : `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Renews in ${Math.max(
+                            0,
+                            computeDaysRemaining(
+                              effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate
+                            )
+                          )} Days`}
+                    </div>
+                    <div className="mt-0.5 opacity-90">
+                      {effectiveReminderStage === 'expired'
+                        ? 'Your data is safely preserved. Renew your plan to restore POS checkouts and reports.'
+                        : `Next ${CYCLE_LABELS[normalizeBillingCycle(effectiveSubscription.billingCycle)].toLowerCase()} renewal (${formatKES(
+                            getPlanCyclePriceKes(
+                              effectiveSubscription.plan,
+                              effectiveSubscription.billingCycle,
+                              pricingConfig
+                            )
+                          )}) is due on ${
+                            effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate
+                          }.`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('billing')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#1565C0] hover:bg-[#104E96] text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    {effectiveReminderStage === 'expired' ? 'Renew Subscription' : 'Renew Now'}
+                  </button>
+                  {effectiveReminderStage !== 'expired' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDismissedExpiryStage(
+                          `${effectiveReminderStage}_${
+                            effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate
+                          }`
+                        )
+                      }
+                      className="p-1.5 opacity-70 hover:opacity-100 cursor-pointer"
+                      aria-label="Dismiss reminder for now"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
           {/* Prompt cached-session user to re-authenticate when online so queued sales sync */}
-          {!isOffline && offlineStaffProfile && !firebaseUser && (
+          {!isOffline && authChecked && activeStaff && !firebaseUser && (
             <div className="bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="font-medium text-amber-900 dark:text-amber-200">
                 Connection restored — sign in to sync{' '}
@@ -1915,7 +5132,11 @@ function ChemistPosApp() {
               </span>
               <button
                 type="button"
-                onClick={() => setOfflineStaffProfile(null)}
+                onClick={() => {
+                  signedOutExplicitlyRef.current = true;
+                  setSignedOutExplicitly(true);
+                  setOfflineStaffProfile(null);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -1926,18 +5147,18 @@ function ChemistPosApp() {
 
           {/* Quick Sample Seed Banner on fresh empty database */}
           {!dataLoading && products.length === 0 && activeStaff.role === 'admin' && (
-            <div className="bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="bg-[#EFF6FF] dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h2 className="text-sm font-bold text-blue-950 dark:text-blue-200">Inventory Empty</h2>
-                <p className="text-xs text-blue-800 dark:text-blue-300 mt-0.5">
-                  Load sample medicines or add products in Stock.
+                <h2 className="text-sm font-bold text-[#102A43] dark:text-blue-200">Inventory Empty</h2>
+                <p className="text-xs text-[#64748B] dark:text-blue-300 mt-0.5">
+                  Load sample {activeIndustry.itemNounPlural.toLowerCase()} or add {activeIndustry.itemNoun.toLowerCase()} items in Products &amp; Inventory.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={seeding || isOffline}
                 onClick={handleQuickSeed}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-4 py-2 bg-[#1565C0] hover:bg-[#104E96] disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Database className="w-4 h-4" />
                 {seeding ? 'Loading…' : isOffline ? 'Offline' : 'Load Sample Catalog'}
@@ -1946,13 +5167,24 @@ function ChemistPosApp() {
           )}
 
           {dataLoading ? (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {[1, 2, 3, 4, 5, 6].map((n) => (
-                <div
-                  key={n}
-                  className="h-32 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl animate-pulse p-4"
-                />
-              ))}
+            <div className="space-y-6">
+              <div className="h-32 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl animate-pulse" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((n) => (
+                  <div
+                    key={n}
+                    className="h-32 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl animate-pulse"
+                  />
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <div
+                    key={n}
+                    className="h-64 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-xl animate-pulse"
+                  />
+                ))}
+              </div>
             </div>
           ) : (
             <>
@@ -1963,10 +5195,16 @@ function ChemistPosApp() {
                   products={products}
                   batches={batches}
                   sales={sales}
+                  patients={patients}
                   prescriptions={prescriptions}
                   activeShift={activeShift}
+                  activeBranchId={activeBranchId}
+                  branches={availableBranches}
                   onInspectProduct={(prod) => setInspectedProduct(prod)}
-                  onNavigate={(tab) => setActiveNav(tab)}
+                  onQuickAddToPos={handleQuickAddToPos}
+                  onPrintSale={(sale) => setPrintSale(sale)}
+                  onRoute={handleDashboardRoute}
+                  onOpenAiGuide={() => setAiGuideOpen(true)}
                 />
               )}
               {activeNav === 'pos' && (
@@ -1974,12 +5212,19 @@ function ChemistPosApp() {
                   staff={activeStaff}
                   settings={settings}
                   mpesaConfig={mpesaConfig}
+                  etimsConfig={etimsConfig}
                   products={products}
                   batches={batches}
                   patients={patients}
                   prescriptions={prescriptions}
                   activeShift={activeShift}
+                  activeBranchId={operationalBranchId}
+                  activeBranchName={operationalBranchName}
+                  subscription={effectiveSubscription}
+                  onOpenBilling={() => setActiveNav('billing')}
+                  onEnsureRegisterShift={ensureBasicRegisterShift}
                   isOffline={isOffline}
+                  isLoading={dataLoading}
                   cart={cart}
                   setCart={setCart}
                   selectedPatientId={selectedPatientId}
@@ -1992,11 +5237,21 @@ function ChemistPosApp() {
                   onOpenSettings={() => setActiveNav('settings')}
                   onInspectProduct={(prod) => setInspectedProduct(prod)}
                   onQueueOfflineSale={handleQueueOfflineSale}
+                  onQueueOfflineOp={handleQueueOfflineOp}
                   onSaleCompleted={(sale) => {
+                    const hasMpesa = sale.payments.some((p) => p.method === 'mpesa' && p.amount > 0);
+                    setAutoPrintSaleId(hasMpesa ? sale.id : null);
                     setPrintSale(sale);
-                    notify(`Receipt ${sale.receiptNumber} settled (${formatKES(sale.grandTotal)}).`, 'success');
+                    notify(
+                      hasMpesa
+                        ? `M-Pesa payment confirmed · Receipt ${sale.receiptNumber} (${formatKES(sale.grandTotal)}).`
+                        : `Receipt ${sale.receiptNumber} settled (${formatKES(sale.grandTotal)}).`,
+                      'success'
+                    );
                   }}
                   onNotify={notify}
+                  pendingAiCheckout={pendingAiCheckout}
+                  onConsumePendingAiCheckout={() => setPendingAiCheckout(null)}
                 />
               )}
               {activeNav === 'prescriptions' && (
@@ -2005,6 +5260,8 @@ function ChemistPosApp() {
                   prescriptions={prescriptions}
                   patients={patients}
                   products={products}
+                  subscription={effectiveSubscription}
+                  onOpenBilling={() => setActiveNav('billing')}
                   onSendToPos={handleLoadRxToPos}
                   onNotify={notify}
                 />
@@ -2012,9 +5269,16 @@ function ChemistPosApp() {
               {activeNav === 'patients' && (
                 <PatientsView
                   staff={activeStaff}
+                  settings={settings}
                   patients={patients}
                   prescriptions={prescriptions}
                   sales={sales}
+                  activeBranchId={activeBranchId === 'all' ? undefined : activeBranchId}
+                  activeBranchName={activeBranchId === 'all' ? undefined : operationalBranchName}
+                  isOffline={isOffline}
+                  onQueueOfflineOp={handleQueueOfflineOp}
+                  openAddNonce={patientAddNonce}
+                  onConsumeAddNonce={() => setPatientAddNonce(0)}
                   onStartPosForPatient={(patId) => {
                     setSelectedPatientId(patId);
                     setActiveNav('pos');
@@ -2028,18 +5292,53 @@ function ChemistPosApp() {
                   settings={settings}
                   products={products}
                   batches={batches}
+                  priceHistory={priceHistory}
+                  sales={sales}
+                  purchaseOrders={purchaseOrders}
                   suppliers={suppliers}
                   adjustments={adjustments}
+                  branches={availableBranches}
+                  branchTransfers={branchTransfers}
+                  activeBranchId={activeBranchId}
+                  isOffline={isOffline}
+                  onQueueOfflineOp={handleQueueOfflineOp}
+                  subscription={effectiveSubscription}
+                  onOpenBilling={() => setActiveNav('billing')}
+                  navigationIntent={inventoryIntent}
+                  onConsumeIntent={() => setInventoryIntent(null)}
+                  onCreatePurchaseOrderFromRestock={(draftItems) => {
+                    setPendingReorderDraft(draftItems);
+                    setActiveNav('suppliers');
+                  }}
                   onInspectProduct={(prod) => setInspectedProduct(prod)}
                   onNotify={notify}
                 />
               )}
-              {activeNav === 'suppliers' && isPharmacistOrAdmin && (
+              {activeNav === 'requested' && (isCashierOrAboveRole || isAccountantRole) && (
+                <RequestedItemsView
+                  staff={activeStaff}
+                  settings={settings}
+                  activeBranchId={activeBranchId === 'all' ? undefined : activeBranchId}
+                  activeBranchName={activeBranchId === 'all' ? undefined : operationalBranchName}
+                  isOffline={isOffline}
+                  onNotify={notify}
+                />
+              )}
+              {activeNav === 'suppliers' && (isPharmacistOrAdmin || isAccountantRole) && (
                 <SuppliersView
                   staff={activeStaff}
+                  industryId={activeIndustry.id}
                   suppliers={suppliers}
                   purchaseOrders={purchaseOrders}
+                  supplierPayments={supplierPayments}
                   products={products}
+                  branches={availableBranches}
+                  activeBranchId={operationalBranchId}
+                  activeBranchName={operationalBranchName}
+                  isOffline={isOffline}
+                  onQueueOfflineOp={handleQueueOfflineOp}
+                  pendingReorderDraft={pendingReorderDraft}
+                  onConsumeReorderDraft={() => setPendingReorderDraft([])}
                   onNotify={notify}
                 />
               )}
@@ -2047,11 +5346,17 @@ function ChemistPosApp() {
                 <ShiftsAndSalesView
                   staff={activeStaff}
                   settings={settings}
+                  etimsConfig={etimsConfig}
                   shifts={shifts}
                   activeShift={activeShift}
                   sales={sales}
                   batches={batches}
                   products={products}
+                  activeBranchId={activeBranchId}
+                  isOffline={isOffline}
+                  onQueueOfflineOp={handleQueueOfflineOp}
+                  subscription={effectiveSubscription}
+                  onOpenBilling={() => setActiveNav('billing')}
                   onOpenShiftModal={() => setOpenShiftModal(true)}
                   onPrintSale={(s) => setPrintSale(s)}
                   onNotify={notify}
@@ -2067,9 +5372,55 @@ function ChemistPosApp() {
                   shifts={shifts}
                   expenses={expenses}
                   dailyClosures={dailyClosures}
+                  suppliers={suppliers}
+                  purchaseOrders={purchaseOrders}
+                  supplierPayments={supplierPayments}
+                  adjustments={adjustments}
+                  patients={patients}
+                  prescriptions={prescriptions}
+                  mpesaTransactions={mpesaTransactions}
+                  branches={availableBranches}
+                  branchTransfers={branchTransfers}
+                  staffList={staffList}
+                  activeBranchId={activeBranchId}
+                  subscription={effectiveSubscription}
+                  onOpenBilling={() => setActiveNav('billing')}
+                  onChangeBranchId={(id) => {
+                    if ((isPharmacistOrAdmin || isAccountantRole) && canMultiBranch) {
+                      setActiveBranchId(id);
+                    }
+                  }}
                   isOffline={isOffline}
+                  activeBusinessId={activeBusinessId}
+                  businessesList={businessesList}
+                  auditLogs={auditLogs}
+                  sheetsRealtime={sheetsRealtime}
+                  onQueueOfflineOp={handleQueueOfflineOp}
                   onInspectProduct={(prod) => setInspectedProduct(prod)}
                   onOpenSettings={() => setActiveNav('settings')}
+                  onNavigateToView={(v) => setActiveNav(v)}
+                  onCreatePurchaseOrderFromRestock={(draftItems) => {
+                    setPendingReorderDraft(draftItems);
+                    setActiveNav('suppliers');
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {activeNav === 'insight_online' && (
+                <InsightOnlineDashboardView
+                  businessId={activeBusinessId}
+                  settings={settings}
+                  industryId={activeIndustry.id}
+                  staff={activeStaff}
+                  isAdmin={isOwnerAdmin}
+                  isOffline={isOffline}
+                  branches={availableBranches}
+                  products={products}
+                  batches={batches}
+                  sales={sales}
+                  onlineSubscription={effectiveOnlineSubscription}
+                  onSubscriptionUpdated={setOnlineSubscription}
+                  onPreviewStorefront={(slug) => setPreviewStoreSlug(slug)}
                   onNotify={notify}
                 />
               )}
@@ -2077,11 +5428,17 @@ function ChemistPosApp() {
                 <BillingView
                   staff={activeStaff}
                   settings={settings}
-                  mpesaConfig={mpesaConfig}
                   subscription={effectiveSubscription}
+                  billingSnapshot={billingSnapshot}
                   invoices={billingInvoices}
+                  activeBusinessId={activeBusinessId}
+                  activeIndustryId={activeIndustry.id}
+                  pricingConfig={pricingConfig}
+                  businesses={businessesList}
                   isOffline={isOffline}
-                  onOpenSettings={() => setActiveNav('settings')}
+                  onSnapshotUpdated={(snap) => void applyServerBillingSnapshot(snap, true)}
+                  onPricingUpdated={setPricingConfig}
+                  onWorkspaceReset={handleWorkspaceReset}
                   onNotify={notify}
                 />
               )}
@@ -2092,18 +5449,33 @@ function ChemistPosApp() {
                   staffInvites={staffInvites}
                   settings={settings}
                   mpesaConfig={mpesaConfig}
+                  etimsConfig={etimsConfig}
+                  branches={branches}
+                  auditLogs={auditLogs}
                   hasCatalogData={products.length > 0}
                   darkMode={darkMode}
+                  colorTheme={colorTheme}
                   fontSize={fontSize}
                   fontStyle={fontStyle}
                   isOffline={isOffline}
+                  onQueueOfflineOp={handleQueueOfflineOp}
+                  onWorkspaceReset={handleWorkspaceReset}
                   onToggleDarkMode={() => setDarkMode((d) => !d)}
+                  onChangeColorTheme={setColorTheme}
                   onChangeFontSize={setFontSize}
                   onChangeFontStyle={setFontStyle}
                   subscription={effectiveSubscription}
                   onOpenBilling={() => setActiveNav('billing')}
                   onNavigate={(tab) => setActiveNav(tab)}
                   onNotify={notify}
+                  activeBusinessId={activeBusinessId}
+                  businessesList={businessesList}
+                  products={products}
+                  batches={batches}
+                  sales={sales}
+                  patients={patients}
+                  expenses={expenses}
+                  sheetsRealtime={sheetsRealtime}
                 />
               )}
             </>
@@ -2111,33 +5483,55 @@ function ChemistPosApp() {
         </main>
       </div>
 
-      {/* Android / Mobile Bottom Navigation Bar: Home, Sale, Stock, Reports */}
+      {/* Android / Mobile Bottom Navigation Bar: Solid GPU-pinned bar with constant visible icons */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] [transform:translateZ(0)] will-change-transform"
       >
-        {(
-          [
-            { id: 'home', label: 'Home', icon: Home },
-            { id: 'pos', label: 'Sale', icon: ShoppingCart },
-            { id: 'inventory', label: 'Stock', icon: Package },
-            { id: 'analytics', label: 'Reports', icon: BarChart3 },
-          ] as const
-        ).map(({ id, label, icon: Icon }) => {
+        {(isAccountantRole
+          ? ([
+              { id: 'home', label: 'Home', icon: Home },
+              { id: 'shifts', label: 'Sales', icon: Receipt },
+              { id: 'analytics', label: 'Reports', icon: BarChart3 },
+              { id: 'inventory', label: 'Stock', icon: Package },
+              { id: 'billing', label: 'Billing', icon: CreditCard },
+            ] as const)
+          : !isPharmacistOrAdmin
+            ? ([
+                { id: 'home', label: 'Home', icon: Home },
+                { id: 'pos', label: 'Sell', icon: ShoppingCart },
+                { id: 'patients', label: 'Customers', icon: HeartPulse },
+                { id: 'requested', label: 'Requests', icon: BookmarkPlus },
+                { id: 'shifts', label: 'Sales', icon: Receipt },
+              ] as const)
+            : ([
+                { id: 'home', label: 'Home', icon: Home },
+                { id: 'pos', label: 'Sell', icon: ShoppingCart },
+                { id: 'inventory', label: 'Stock', icon: Package },
+                { id: 'requested', label: 'Requests', icon: BookmarkPlus },
+                { id: isOwnerAdmin ? 'settings' : 'shifts', label: isOwnerAdmin ? 'More' : 'Sales', icon: isOwnerAdmin ? Settings : Receipt },
+              ] as const)
+        ).map(({ id, label, icon: Icon }, idx) => {
           const active = activeNav === id;
           return (
             <button
-              key={id}
+              key={`${id}-${idx}`}
               type="button"
               onClick={() => setActiveNav(id)}
-              className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+              className={`relative h-16 flex flex-col items-center justify-center gap-1 text-[11px] font-bold tracking-tight transition-colors cursor-pointer whitespace-nowrap ${
                 active
-                  ? 'text-blue-700 dark:text-blue-400'
+                  ? 'text-[#1565C0] dark:text-blue-400'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span>{label}</span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 inset-x-4 h-0.5 rounded-b-full bg-[#1565C0] dark:bg-blue-400"
+                />
+              )}
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="leading-none">{label}</span>
             </button>
           );
         })}
@@ -2158,20 +5552,21 @@ function ChemistPosApp() {
             </div>
             <div className="p-6 space-y-3 text-xs">
               <p className="text-slate-600 dark:text-slate-400">
-                Opening cash float for{' '}
+                Optional drawer cash for{' '}
                 <span className="font-semibold text-slate-900 dark:text-slate-100">{activeStaff.displayName}</span>.
+                No carryover money from yesterday is required to start selling.
               </p>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Opening Cash Float (KES) *
+                  Starting Cash Float (KES — optional)
                 </label>
                 <input
                   type="number"
                   min={0}
                   step="0.01"
-                  required
                   value={openingFloatInput}
                   onChange={(e) => setOpeningFloatInput(e.target.value)}
+                  placeholder="0"
                   className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 font-mono-num text-sm"
                 />
               </div>
@@ -2200,7 +5595,8 @@ function ChemistPosApp() {
       {globalSearchOpen && (
         <GlobalStockSearchModal
           products={products}
-          batches={batches}
+          batches={branchScopedBatches}
+          industryId={activeIndustry.id}
           onSelectProduct={(prod) => setInspectedProduct(prod)}
           onClose={() => setGlobalSearchOpen(false)}
         />
@@ -2210,10 +5606,14 @@ function ChemistPosApp() {
       {inspectedProduct && (
         <ProductQuickActionModal
           product={inspectedProduct}
-          batches={batches}
+          batches={branchScopedBatches}
           suppliers={suppliers}
           staff={activeStaff}
+          activeBranchId={operationalBranchId}
+          activeBranchName={operationalBranchName}
+          industryId={activeIndustry.id}
           isOffline={isOffline}
+          onQueueOfflineOp={handleQueueOfflineOp}
           onNewSale={(prod) => handleQuickAddToPos(prod)}
           onGoToInventory={() => setActiveNav('inventory')}
           onNotify={notify}
@@ -2228,8 +5628,181 @@ function ChemistPosApp() {
           settings={settings}
           patient={printPatient}
           isOffline={isOffline}
-          onClose={() => setPrintSale(null)}
+          autoPrintOnOpen={autoPrintSaleId === printSale.id}
+          onNewSale={() => {
+            setAutoPrintSaleId(null);
+            setPrintSale(null);
+            setActiveNav('pos');
+          }}
+          onClose={() => {
+            setAutoPrintSaleId(null);
+            setPrintSale(null);
+          }}
         />
+      )}
+
+      {/* Instant Business Workspace Switcher & New Business Modal */}
+      {businessSwitcherOpen && (
+        <BusinessSwitcherModal
+          businesses={businessesList}
+          activeBusinessId={activeBusinessId}
+          staff={activeStaff}
+          isAdmin={activeStaff.role === 'admin' || isBootstrapAdminUser}
+          isOffline={isOffline}
+          onlineSubscription={effectiveOnlineSubscription}
+          onlineStoreSlug={onlineStoreSlug}
+          onOpenInsightOnline={() => setActiveNav('insight_online')}
+          onOpenPublicStorefront={(slug) => setPreviewStoreSlug(slug)}
+          onSwitchBusiness={handleSwitchBusiness}
+          onNotify={notify}
+          onClose={() => setBusinessSwitcherOpen(false)}
+        />
+      )}
+
+      {/* Global AI System Guide & Business Advisor Drawer */}
+      <AiSystemGuideDrawer
+        open={aiGuideOpen}
+        onClose={() => setAiGuideOpen(false)}
+        tenantId={activeBusinessId && !isRootLegacyBusiness(activeBusinessId) ? `biz_${activeBusinessId}` : undefined}
+        currentPage={activeNav === 'insight_online' ? 'home' : activeNav}
+        currentPageLabel={navItems.find((n) => n.id === activeNav)?.label || 'Dashboard'}
+        userRole={activeStaff.role}
+        planName={
+          effectiveSubscription
+            ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name}`
+            : 'Premium Plan'
+        }
+        accessiblePages={visibleNavItems.map((n) => `${n.label} (${n.id})`)}
+        settings={settings}
+        branchName={activeBranchId === 'all' ? 'All Branches' : operationalBranchName}
+        activeBranchId={operationalBranchId}
+        staff={activeStaff}
+        branches={branches}
+        sales={sales}
+        products={products}
+        batches={batches}
+        patients={patients}
+        expenses={expenses}
+        suppliers={suppliers}
+        adjustments={adjustments}
+        purchaseOrders={purchaseOrders}
+        cart={cart}
+        setCart={setCart}
+        heldCarts={heldCarts}
+        setHeldCarts={setHeldCarts}
+        selectedPatientId={selectedPatientId}
+        setSelectedPatientId={setSelectedPatientId}
+        activeShift={activeShift}
+        onOpenShiftModal={() => setOpenShiftModal(true)}
+        setTheme={(theme) => setDarkMode(theme === 'dark')}
+        canUseAiAdvisor={effectiveSubscription ? hasFeatureAccess(effectiveSubscription, 'ai_advisor') : true}
+        isOffline={isOffline}
+        onNavigate={(navId) => setActiveNav(navId)}
+        onOpenBilling={() => setActiveNav('billing')}
+        onExecuteSaleDraft={handleExecuteAiSaleDraft}
+        onNotify={notify}
+      />
+
+      {/* Quick Help & Keyboard Shortcuts Modal */}
+      {helpModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-xl">
+            <div className="px-6 py-4 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-[#102A43] dark:text-white">
+                {activeIndustry.productIdentity} Keyboard Shortcuts &amp; Guide
+              </h3>
+              <button
+                type="button"
+                onClick={() => setHelpModalOpen(false)}
+                className="p-1.5 text-[#64748B] hover:text-[#102A43] dark:hover:text-white cursor-pointer"
+                aria-label="Close help modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs text-[#64748B] dark:text-slate-300 max-h-[70vh] overflow-y-auto">
+              <div>
+                <div className="font-bold uppercase tracking-wider text-[10px] text-[#1565C0] dark:text-blue-400 mb-2">
+                  Global Navigation
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {[
+                    ['Global Stock Search', 'Ctrl+K'],
+                    ['Shortcuts Guide', 'Shift+?'],
+                    ['Switch Sidebar Pages', 'Ctrl+Shift+1–9'],
+                    ['Open Shift / Register', 'Shift+O'],
+                    ['Close Modal / Dialog', 'Esc'],
+                  ].map(([label, keys]) => (
+                    <div key={label} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F4F7FB] dark:bg-slate-800/70">
+                      <span>{label}</span>
+                      <kbd className="px-1.5 py-0.5 text-[10px] font-mono-num font-bold bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-700 rounded text-[#102A43] dark:text-slate-100 whitespace-nowrap">
+                        {keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold uppercase tracking-wider text-[10px] text-[#1565C0] dark:text-blue-400 mb-2">
+                  New Sale / Checkout Terminal
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {[
+                    ['Search / Barcode Input', 'Ctrl+/'],
+                    ['Quick Add Customer', 'Shift+U'],
+                    ['Park / Hold Cart', 'Shift+H'],
+                    ['Clear Cart', 'Shift+X'],
+                    ['Proceed to Payment', 'Ctrl+↵'],
+                    ['Cash / M-Pesa / Card / Ins', 'Ctrl+Shift+1–4'],
+                    ['Complete Sale & Print', 'Ctrl+↵'],
+                  ].map(([label, keys]) => (
+                    <div key={label} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F4F7FB] dark:bg-slate-800/70">
+                      <span>{label}</span>
+                      <kbd className="px-1.5 py-0.5 text-[10px] font-mono-num font-bold bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-700 rounded text-[#102A43] dark:text-slate-100 whitespace-nowrap">
+                        {keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-bold uppercase tracking-wider text-[10px] text-[#1565C0] dark:text-blue-400 mb-2">
+                  Inventory &amp; Stock
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {[
+                    ['Focus Stock Search', 'Ctrl+/'],
+                    [`Add New ${activeIndustry.itemNoun}`, 'Shift+N'],
+                    ['Export Stock CSV', 'Shift+E'],
+                  ].map(([label, keys]) => (
+                    <div key={label} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F4F7FB] dark:bg-slate-800/70">
+                      <span>{label}</span>
+                      <kbd className="px-1.5 py-0.5 text-[10px] font-mono-num font-bold bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-700 rounded text-[#102A43] dark:text-slate-100 whitespace-nowrap">
+                        {keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="px-6 py-3.5 bg-[#F4F7FB] dark:bg-slate-950 border-t border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#64748B] dark:text-slate-400">
+                Tip: On Mac, use <kbd className="font-mono-num font-semibold">⌘</kbd> in place of <kbd className="font-mono-num font-semibold">Ctrl</kbd>.
+              </span>
+              <button
+                type="button"
+                onClick={() => setHelpModalOpen(false)}
+                className="group inline-flex items-center gap-1.5 px-4 py-2 bg-[#1565C0] hover:bg-[#104E96] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                title="Close (Esc)"
+              >
+                <span>Got it</span>
+                <kbd className="hidden group-hover:inline-block group-focus-visible:inline-block px-1 py-0.5 text-[10px] font-mono-num bg-white/20 text-white rounded border border-white/25">Esc</kbd>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Non-blocking Toast */}
@@ -2239,18 +5812,42 @@ function ChemistPosApp() {
             toast.tone === 'error'
               ? 'bg-red-50 dark:bg-red-950 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
               : toast.tone === 'success'
-              ? 'bg-blue-900 border-blue-900 text-white'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+              ? 'bg-[#102A43] border-[#102A43] text-white'
+              : 'bg-white dark:bg-slate-900 border-[#E5EAF0] dark:border-slate-700 text-[#102A43] dark:text-slate-100'
           }`}
         >
           {toast.msg}
         </div>
       )}
+      </div>
     </div>
+    </ProductIndustryProvider>
   );
 }
 
+function resolvePublicStoreSlugFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const qSlug = (params.get('store') || '').trim().toLowerCase();
+    if (qSlug) return qSlug;
+    const match = window.location.pathname.match(/^\/store\/([^/]+)/i);
+    if (match?.[1]) return decodeURIComponent(match[1]).trim().toLowerCase();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export default function App() {
+  const publicStoreSlug = resolvePublicStoreSlugFromLocation();
+  if (publicStoreSlug) {
+    return (
+      <ErrorBoundary>
+        <InsightOnlineStorefrontView slug={publicStoreSlug} />
+      </ErrorBoundary>
+    );
+  }
   return (
     <ErrorBoundary>
       <ChemistPosApp />

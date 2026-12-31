@@ -13,13 +13,17 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
   KeyRound,
   LogIn,
   LogOut,
   Mail,
   Moon,
+  RefreshCw,
   ShieldCheck,
   Sun,
+  UserPlus,
   WifiOff,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
@@ -29,7 +33,8 @@ import {
   verifyOfflineCredentialDigest,
 } from '../lib/offlineCache';
 import { StaffMember } from '../types/pharmacy';
-import { BrandLogo } from './BrandLogo';
+import { BrandLogo, InsightPosCircularEmblem } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthGateProps {
   firebaseUser: User | null;
@@ -44,6 +49,51 @@ interface AuthGateProps {
   onClaimInviteCode: (code: string) => Promise<{ ok: boolean; message: string }>;
   onOfflineCachedLogin: (staff: StaffMember) => void;
   onToggleDarkMode: () => void;
+}
+
+function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Switch to Sign In to use your credentials.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Please check your credentials or use Forgot password?';
+    case 'auth/weak-password':
+      return 'Password is too weak. Use at least 6 characters with a mix of letters and numbers.';
+    case 'auth/invalid-email':
+      return 'Enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment or reset your password.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not yet enabled in Firebase Console. Open Authentication → Sign-in method → Email/Password → Enable & Save.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in popup was closed before completing.';
+    case 'auth/network-request-failed':
+      return 'Network error. Check your internet connection and try again.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+  }
+}
+
+function computePasswordStrength(pw: string): { label: string; colorClass: string; pct: number } {
+  if (!pw) return { label: '', colorClass: 'bg-slate-200 dark:bg-slate-700', pct: 0 };
+  let score = 0;
+  if (pw.length >= 6) score += 1;
+  if (pw.length >= 10) score += 1;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1;
+  if (/\d/.test(pw)) score += 1;
+  if (/[^A-Za-z0-9]/.test(pw)) score += 1;
+
+  if (pw.length < 6 || score <= 1) {
+    return { label: 'Weak', colorClass: 'bg-red-500', pct: 33 };
+  }
+  if (score <= 3) {
+    return { label: 'Fair', colorClass: 'bg-amber-500', pct: 66 };
+  }
+  return { label: 'Strong', colorClass: 'bg-emerald-500', pct: 100 };
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({
@@ -63,11 +113,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [authTab, setAuthTab] = useState<'signin' | 'signup'>(pendingInviteCode ? 'signup' : 'signin');
   const [email, setEmail] = useState(prefillEmail || '');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
   const [inviteCode, setInviteCode] = useState(pendingInviteCode || '');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [checkingVerified, setCheckingVerified] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const passwordStrength = computePasswordStrength(password);
+  const passwordsMatch = !confirmPassword || password === confirmPassword;
+
+  const switchTab = (next: 'signin' | 'signup') => {
+    setAuthTab(next);
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setErrorMsg(null);
+    setInfoMsg(null);
+  };
 
   const cachedSession = getValidOfflineAuthCache();
 
@@ -95,7 +162,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       if (cachedSession) {
         onOfflineCachedLogin(cachedSession.cache.staff);
       } else {
-        setErrorMsg('You are offline with no recent cached login (3h window).');
+        setErrorMsg('You are offline with no recent cached login (7-day window).');
       }
       return;
     }
@@ -105,7 +172,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.');
+      setErrorMsg(formatAuthError(err));
     } finally {
       setSubmitting(false);
     }
@@ -116,61 +183,76 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setSubmitting(true);
     setErrorMsg(null);
     setInfoMsg(null);
+    const cleanEmail = email.trim();
+    const cleanName = fullName.trim();
+    const cleanPhone = phone.trim();
     try {
       if (authTab === 'signin') {
         if (isOffline) {
-          const validDigest = await verifyOfflineCredentialDigest(email.trim(), password);
+          const validDigest = await verifyOfflineCredentialDigest(cleanEmail, password);
           if (
             validDigest &&
             cachedSession &&
-            cachedSession.cache.staff.email.toLowerCase() === email.trim().toLowerCase()
+            cachedSession.cache.staff.email.toLowerCase() === cleanEmail.toLowerCase()
           ) {
             onOfflineCachedLogin(cachedSession.cache.staff);
             return;
           }
           setErrorMsg(
-            'Offline sign-in requires a matching account logged in within the last 3 hours.'
+            'Offline sign-in requires a matching account logged in within the last 7 days.'
           );
           return;
         }
 
-        await signInWithEmailAndPassword(auth, email.trim(), password);
-        await saveOfflineCredentialDigest(email.trim(), password);
+        await signInWithEmailAndPassword(auth, cleanEmail, password);
+        await saveOfflineCredentialDigest(cleanEmail, password);
       } else {
         if (isOffline) {
           setErrorMsg('Cannot create a new account while offline.');
           return;
         }
+        if (cleanName.length < 2) {
+          setErrorMsg('Please enter your full name (at least 2 characters).');
+          return;
+        }
+        if (password.length < 6) {
+          setErrorMsg('Password must be at least 6 characters long.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          setErrorMsg('Passwords do not match. Please re-enter your confirmation password.');
+          return;
+        }
         if (inviteCode.trim()) {
           localStorage.setItem('bluecross_pending_invite', inviteCode.trim().toUpperCase());
         }
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        if (fullName.trim()) {
-          await updateProfile(cred.user, { displayName: fullName.trim() });
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        await updateProfile(cred.user, { displayName: cleanName });
+        if (cleanPhone) {
+          try {
+            localStorage.setItem(`insight_pending_phone_${cleanEmail.toLowerCase()}`, cleanPhone);
+          } catch {
+            // Ignore storage errors
+          }
         }
-        await saveOfflineCredentialDigest(email.trim(), password);
+        await saveOfflineCredentialDigest(cleanEmail, password);
         await sendEmailVerification(cred.user);
-        setInfoMsg('Account created. Verify your email link to activate access.');
+        setConfirmPassword('');
+        setInfoMsg('Account created! Check your email and click the verification link to sign in.');
       }
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/network-request-failed' && cachedSession) {
-        const validDigest = await verifyOfflineCredentialDigest(email.trim(), password);
+        const validDigest = await verifyOfflineCredentialDigest(cleanEmail, password);
         if (
           validDigest &&
-          cachedSession.cache.staff.email.toLowerCase() === email.trim().toLowerCase()
+          cachedSession.cache.staff.email.toLowerCase() === cleanEmail.toLowerCase()
         ) {
           onOfflineCachedLogin(cachedSession.cache.staff);
           return;
         }
       }
-      if (code === 'auth/operation-not-allowed') {
-        setErrorMsg(
-          'Email/Password sign-in is disabled in Firebase Console (Authentication → Sign-in method → Enable Email/Password). Use Google Sign-In below.'
-        );
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
-      }
+      setErrorMsg(formatAuthError(err));
     } finally {
       setSubmitting(false);
     }
@@ -186,11 +268,34 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       return;
     }
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
       await sendPasswordResetEmail(auth, email.trim());
       setInfoMsg(`Password reset email sent to ${email.trim()}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not send reset email.');
+      setErrorMsg(formatAuthError(err));
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    if (!firebaseUser) return;
+    setCheckingVerified(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      await firebaseUser.reload();
+      await firebaseUser.getIdToken(true);
+      if (auth.currentUser?.emailVerified) {
+        window.location.reload();
+      } else {
+        setInfoMsg(
+          'Still waiting for verification — open the link we sent to your inbox (or spam folder), then try again.'
+        );
+      }
+    } catch (err) {
+      setErrorMsg(formatAuthError(err));
+    } finally {
+      setCheckingVerified(false);
     }
   };
 
@@ -214,9 +319,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-800 flex items-center justify-center text-blue-700 dark:text-blue-400 mb-5">
             <Mail className="w-5 h-5" />
           </div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Verify Your Staff Email</h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Verify Your Email</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 leading-relaxed">
-            Verification link sent to <span className="font-semibold text-slate-900 dark:text-slate-100">{firebaseUser.email}</span>.
+            We sent a verification link to{' '}
+            <span className="font-semibold text-slate-900 dark:text-slate-100">{firebaseUser.email}</span>.
+            Click it to confirm your email, then return here to continue.
           </p>
           {errorMsg && (
             <div className="mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs">
@@ -231,21 +338,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+              disabled={checkingVerified || isOffline}
+              onClick={handleCheckVerified}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer"
             >
-              I Have Verified — Continue
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingVerified ? 'animate-spin' : ''}`} />
+              {checkingVerified ? 'Checking…' : 'I Have Verified — Continue'}
             </button>
             <button
               type="button"
               disabled={isOffline}
               onClick={async () => {
                 setErrorMsg(null);
+                setInfoMsg(null);
                 try {
                   await sendEmailVerification(firebaseUser);
-                  setInfoMsg('Verification email resent.');
+                  setInfoMsg('Verification email resent. Check your inbox and spam folder.');
                 } catch (err) {
-                  setErrorMsg(err instanceof Error ? err.message : 'Wait before resending.');
+                  setErrorMsg(formatAuthError(err));
                 }
               }}
               className="px-4 py-2.5 text-xs font-medium text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 rounded-lg cursor-pointer disabled:opacity-50"
@@ -277,7 +387,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Account Pending Activation</h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
-              <span className="font-semibold text-slate-900 dark:text-slate-100">{firebaseUser.email}</span> awaits Pharmacy Admin approval or a Staff Invite Code.
+              <span className="font-semibold text-slate-900 dark:text-slate-100">{firebaseUser.email}</span> awaits Business Admin approval or a Staff Invite Code.
             </p>
           </div>
 
@@ -338,38 +448,38 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     );
   }
 
-  // Instant 1-second Auth Screen (supports offline cached session if logged out within 3 hrs)
+  // Instant 1-second Auth Screen (supports offline cached session)
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 sm:p-6">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
+      <div className="h-8 px-4 sm:px-6 bg-[#102A43] text-white border-b border-blue-900/60 flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase shrink-0">
+        <span className="font-extrabold tracking-[0.14em]">INSIGHT POS</span>
+        <span className="text-[10px] text-blue-200">Multi-Industry Business &amp; Retail Cloud</span>
+      </div>
+      <div className="flex-1 flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-5xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 shadow-sm">
-        {/* Left Clinical Graphic Panel */}
+        {/* Left Brand Graphic Panel */}
         <div className="lg:col-span-6 bg-gradient-to-br from-blue-800 via-blue-900 to-slate-900 text-white p-8 flex flex-col justify-between relative overflow-hidden">
           <div className="relative z-10">
             <div className="inline-flex items-center gap-3 mb-6">
               <BrandLogo size="lg" />
               <div>
-                <div className="text-lg font-bold tracking-tight font-display">BlueCross POS</div>
-                <div className="text-xs text-blue-200">Clinical POS &amp; Dispensary Cloud</div>
+                <div className="text-lg font-bold tracking-tight font-display">Insight POS</div>
+                <div className="text-xs text-blue-200">INSIGHT HEALTH · Multi-Industry Cloud</div>
               </div>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold leading-tight text-balance">
-              Pharmacy Point of Sale
+              Multi-Industry Point of Sale
             </h1>
           </div>
 
-          <div className="relative z-10 mt-6 rounded-xl overflow-hidden border border-blue-400/20 bg-blue-950/50">
-            <img
-              src="/src/assets/images/pharmacy_clinical_hero_1795857956006.jpg"
-              alt="BlueCross clinical pharmacy dispensary counter"
-              referrerPolicy="no-referrer"
-              className="w-full h-48 sm:h-56 object-cover"
-            />
+          <div className="relative z-10 mt-6 rounded-2xl border border-blue-400/20 bg-blue-950/45 py-6 px-4 flex items-center justify-center">
+            <InsightPosCircularEmblem className="w-52 h-52 sm:w-60 sm:h-60" />
           </div>
 
           <div className="relative z-10 mt-5 pt-4 border-t border-blue-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-100">
-            <span>Basic KSh 12,000/mo · Pro KSh 20,000/mo</span>
-            <span>KES · FEFO · M-Pesa &amp; Paystack</span>
+            <span>Pharmacy · Hardware · Mart · Dining · Retail</span>
+            <span>KES · M-Pesa &amp; Offline Sync</span>
           </div>
         </div>
 
@@ -378,7 +488,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="flex items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2 text-blue-700 dark:text-blue-400 text-xs font-semibold">
               <ShieldCheck className="w-4 h-4" />
-              <span>Authorized Staff Access</span>
+              <span>Account Access</span>
             </div>
             <div className="flex items-center gap-2.5">
               {/* Subtle Offline / Online status dot */}
@@ -393,6 +503,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 />
                 <span>{isOffline ? 'Offline Mode' : authLoading ? 'Checking…' : 'Online'}</span>
               </div>
+              <PWAInstallButton variant="header" />
               <button
                 type="button"
                 onClick={onToggleDarkMode}
@@ -414,7 +525,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <div className="font-bold">Cached Offline Login Available</div>
                   <div className="text-[11px] opacity-90">
                     {cachedSession.cache.staff.displayName} ({cachedSession.cache.staff.email}) ·{' '}
-                    {cachedSession.minutesRemaining}m left in 3h window
+                    {cachedSession.minutesRemaining >= 1440
+                      ? `${Math.ceil(cachedSession.minutesRemaining / 1440)}d`
+                      : `${Math.ceil(cachedSession.minutesRemaining / 60)}h`}{' '}
+                    left in 7-day offline window
                   </div>
                 </div>
               </div>
@@ -432,10 +546,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg mb-5">
             <button
               type="button"
-              onClick={() => {
-                setAuthTab('signin');
-                setErrorMsg(null);
-              }}
+              onClick={() => switchTab('signin')}
               className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                 authTab === 'signin'
                   ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-sm'
@@ -447,17 +558,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <button
               type="button"
               disabled={isOffline}
-              onClick={() => {
-                setAuthTab('signup');
-                setErrorMsg(null);
-              }}
-              className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+              onClick={() => switchTab('signup')}
+              className={`flex-1 py-2 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
                 authTab === 'signup'
                   ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              Create Staff Account
+              <UserPlus className="w-3.5 h-3.5" />
+              Sign Up
             </button>
           </div>
 
@@ -495,7 +604,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
           <div className="my-5 flex items-center gap-3 text-[11px] text-slate-400">
             <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
-            <span>or use staff email</span>
+            <span>or use email &amp; password</span>
             <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
           </div>
 
@@ -503,41 +612,50 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             {authTab === 'signup' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Full Name
+                  </label>
                   <input
                     type="text"
                     required
+                    autoComplete="name"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Dr. Brian Mwangi"
+                    placeholder="e.g. Jane Wanjiku"
                     className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Invite Code (Optional)
+                    Phone Number (Optional)
                   </label>
                   <input
-                    type="text"
-                    value={inviteCode}
-                    onChange={(e) => handleInviteChange(e.target.value)}
-                    placeholder="ONB-XXXXXX"
-                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    type="tel"
+                    autoComplete="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+254 7XX XXX XXX"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
               </div>
             )}
+
             <div>
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Staff Email</label>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Email Address
+              </label>
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="pharmacist@bluecrosschemist.co.ke"
+                placeholder="you@business.com"
                 className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
+
             <div>
               <div className="flex justify-between mb-1">
                 <label className="font-semibold text-slate-700 dark:text-slate-300">Password</label>
@@ -552,31 +670,139 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </button>
                 )}
               </div>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete={authTab === 'signin' ? 'current-password' : 'new-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full px-3.5 py-2.5 pr-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              {authTab === 'signup' && password.length > 0 && (
+                <div className="mt-1.5 flex items-center gap-2">
+                  <div className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-200 ${passwordStrength.colorClass}`}
+                      style={{ width: `${passwordStrength.pct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {passwordStrength.label}
+                  </span>
+                </div>
+              )}
             </div>
+
+            {authTab === 'signup' && (
+              <>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Confirm Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
+                      className={`w-full px-3.5 py-2.5 pr-10 bg-slate-50 dark:bg-slate-800 border rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 ${
+                        confirmPassword && !passwordsMatch
+                          ? 'border-red-400 dark:border-red-600 focus:ring-red-500'
+                          : 'border-slate-200 dark:border-slate-700 focus:ring-blue-600'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {confirmPassword && !passwordsMatch && (
+                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                      Passwords do not match.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Invite Code (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={inviteCode}
+                    onChange={(e) => handleInviteChange(e.target.value)}
+                    placeholder="ONB-XXXXXX"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 px-4 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+              disabled={submitting || (authTab === 'signup' && !passwordsMatch)}
+              className="w-full py-2.5 px-4 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-60 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
             >
               {submitting
-                ? 'Authenticating…'
+                ? authTab === 'signin'
+                  ? 'Signing In…'
+                  : 'Creating Account…'
                 : authTab === 'signin'
                 ? isOffline
                   ? 'Sign In Offline (Cached)'
-                  : 'Sign In with Email'
-                : 'Register & Send Verification Email'}
+                  : 'Sign In'
+                : 'Create Account & Send Verification'}
             </button>
           </form>
+
+          <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            {authTab === 'signin' ? (
+              <>
+                New here?{' '}
+                <button
+                  type="button"
+                  disabled={isOffline}
+                  onClick={() => switchTab('signup')}
+                  className="font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  Sign Up
+                </button>
+              </>
+            ) : (
+              <>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchTab('signin')}
+                  className="font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Sign In
+                </button>
+              </>
+            )}
+          </p>
         </div>
+      </div>
       </div>
     </div>
   );

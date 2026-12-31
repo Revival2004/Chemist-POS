@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, ImagePlus, Package, RefreshCw, Store, Trash2, X } from 'lucide-react';
+import { Camera, ImagePlus, Loader2, Package, RefreshCw, Sparkles, Store, Trash2, User, X } from 'lucide-react';
 import { sanitizeProductPhotoUrl } from '../lib/clinical';
 import { BLUEPRINT_LIMITS } from '../types/pharmacy';
 
@@ -7,10 +7,12 @@ interface ProductCameraCaptureProps {
   value: string;
   onChange: (nextPhotoUrl: string) => void;
   onNotify?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  onAutoFind?: () => void | Promise<void>;
+  autoFinding?: boolean;
   title?: string;
   subtitle?: string;
   itemLabel?: string;
-  emptyVariant?: 'package' | 'store';
+  emptyVariant?: 'package' | 'store' | 'avatar';
   disabled?: boolean;
 }
 
@@ -50,8 +52,10 @@ export const ProductCameraCapture: React.FC<ProductCameraCaptureProps> = ({
   value,
   onChange,
   onNotify,
+  onAutoFind,
+  autoFinding = false,
   title = 'Product Visual Photo (Pack / Bottle / Device)',
-  subtitle = 'Snap with camera or upload a photo for visual counter verification',
+  subtitle = 'Snap a photo, upload one, or leave blank to auto-match online when saved',
   itemLabel = 'Product photo',
   emptyVariant = 'package',
   disabled = false,
@@ -62,7 +66,9 @@ export const ProductCameraCapture: React.FC<ProductCameraCaptureProps> = ({
 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [startingCamera, setStartingCamera] = useState(false);
-  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>(
+    emptyVariant === 'avatar' ? 'user' : 'environment'
+  );
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
@@ -199,7 +205,8 @@ export const ProductCameraCapture: React.FC<ProductCameraCaptureProps> = ({
   };
 
   const safePhoto = sanitizeProductPhotoUrl(value);
-  const EmptyIcon = emptyVariant === 'store' ? Store : Package;
+  const EmptyIcon = emptyVariant === 'store' ? Store : emptyVariant === 'avatar' ? User : Package;
+  const previewShapeClass = emptyVariant === 'avatar' ? 'rounded-full' : 'rounded-xl';
 
   return (
     <div className="sm:col-span-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3">
@@ -209,10 +216,11 @@ export const ProductCameraCapture: React.FC<ProductCameraCaptureProps> = ({
             <img
               src={safePhoto}
               alt={title}
-              className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0"
+              referrerPolicy="no-referrer"
+              className={`w-16 h-16 ${previewShapeClass} object-cover border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0`}
             />
           ) : (
-            <div className="w-16 h-16 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0">
+            <div className={`w-16 h-16 ${previewShapeClass} border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 shrink-0`}>
               <EmptyIcon className="w-6 h-6" />
             </div>
           )}
@@ -222,7 +230,9 @@ export const ProductCameraCapture: React.FC<ProductCameraCaptureProps> = ({
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               {safePhoto
-                ? `Photo ready (${Math.round(safePhoto.length / 1024)} KB compressed)`
+                ? safePhoto.startsWith('https://')
+                  ? 'Matched product photo attached automatically'
+                  : `Photo ready (${Math.round(safePhoto.length / 1024)} KB compressed)`
                 : subtitle}
             </p>
           </div>
@@ -249,6 +259,21 @@ export const ProductCameraCapture: React.FC<ProductCameraCaptureProps> = ({
             <ImagePlus className="w-3.5 h-3.5" />
             Upload Photo
           </button>
+          {onAutoFind && !cameraOpen && (
+            <button
+              type="button"
+              disabled={disabled || autoFinding}
+              onClick={() => void onAutoFind()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-medium rounded-lg transition-colors cursor-pointer"
+            >
+              {autoFinding ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {autoFinding ? 'Finding…' : 'Auto-Find'}
+            </button>
+          )}
           {safePhoto && !disabled && (
             <button
               type="button"

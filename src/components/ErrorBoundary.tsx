@@ -50,7 +50,7 @@ export class ErrorBoundary extends Component<Props, State> {
               </div>
               <div>
                 <h1 className="text-lg font-bold text-slate-900">Workspace Sync Interrupted</h1>
-                <p className="text-xs text-slate-500">BlueCross POS recovery handler</p>
+                <p className="text-xs text-slate-500">Insight POS recovery handler</p>
               </div>
             </div>
             <p className="text-sm text-slate-700 leading-relaxed mb-4">

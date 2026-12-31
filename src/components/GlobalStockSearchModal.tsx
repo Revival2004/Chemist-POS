@@ -1,12 +1,15 @@
 import React, { useMemo } from 'react';
 import { Barcode, Search, X } from 'lucide-react';
-import { daysUntilExpiry, formatKES, getFefoBatches, sanitizeProductPhotoUrl } from '../lib/clinical';
+import { ProductImage } from './ProductMedia';
+import { daysUntilExpiry, formatKES, getFefoBatches, matchesMedicineQuery } from '../lib/clinical';
+import { type IndustryId, resolveIndustryDefinition } from '../lib/industryRegistry';
 import { useSessionState } from '../lib/sessionProgress';
 import { InventoryBatch, Product } from '../types/pharmacy';
 
 interface GlobalStockSearchModalProps {
   products: Product[];
   batches: InventoryBatch[];
+  industryId?: IndustryId;
   onSelectProduct: (product: Product) => void;
   onClose: () => void;
 }
@@ -14,25 +17,17 @@ interface GlobalStockSearchModalProps {
 export const GlobalStockSearchModal: React.FC<GlobalStockSearchModalProps> = ({
   products,
   batches,
+  industryId = 'pharmacy',
   onSelectProduct,
   onClose,
 }) => {
   const [query, setQuery] = useSessionState<string>('global_search_query', '');
+  const activeIndustry = resolveIndustryDefinition(industryId);
+  const isPharmacy = activeIndustry.id === 'pharmacy';
 
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return products
-      .filter((p) => p.active)
-      .filter((p) => {
-        if (!q) return true;
-        return (
-          p.brandName.toLowerCase().includes(q) ||
-          p.genericName.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          (p.barcode || '').toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
-        );
-      })
+      .filter((p) => p.active && matchesMedicineQuery(p, query))
       .slice(0, 24);
   }, [products, query]);
 
@@ -46,7 +41,11 @@ export const GlobalStockSearchModal: React.FC<GlobalStockSearchModalProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search any medicine, generic molecule, SKU, or barcode…"
+            placeholder={
+              isPharmacy
+                ? 'Smart search (e.g. Para 500, generic, active ingredient, SKU, barcode)…'
+                : `Search ${activeIndustry.itemNoun.toLowerCase()} name, variant, category, SKU, barcode…`
+            }
             className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
           <Barcode className="w-4 h-4 text-slate-400 shrink-0" />
@@ -62,7 +61,9 @@ export const GlobalStockSearchModal: React.FC<GlobalStockSearchModalProps> = ({
         <div className="max-h-[60vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
           {results.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-              No matching medicines or stock found.
+              {isPharmacy
+                ? 'No matching medicines or stock found.'
+                : `No matching ${activeIndustry.itemNounPlural.toLowerCase()} found.`}
             </div>
           ) : (
             results.map((prod) => {
@@ -82,13 +83,12 @@ export const GlobalStockSearchModal: React.FC<GlobalStockSearchModalProps> = ({
                   className="w-full text-left px-5 py-3.5 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 flex items-center justify-between gap-4 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {sanitizeProductPhotoUrl(prod.photoUrl) && (
-                      <img
-                        src={sanitizeProductPhotoUrl(prod.photoUrl)}
-                        alt={prod.brandName}
-                        className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-50 dark:bg-slate-800"
-                      />
-                    )}
+                    <ProductImage
+                      product={prod}
+                      industryId={activeIndustry.id}
+                      objectFit="contain"
+                      className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 shrink-0"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-display font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
                         {prod.brandName}
@@ -119,7 +119,9 @@ export const GlobalStockSearchModal: React.FC<GlobalStockSearchModalProps> = ({
           )}
         </div>
         <div className="px-5 py-2.5 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex justify-between">
-          <span>Click any medicine for New Sale or Add Stock actions</span>
+          <span>
+            Click any {isPharmacy ? 'medicine' : activeIndustry.itemNoun.toLowerCase()} for New Sale or Add Stock actions
+          </span>
           <span>ESC to close</span>
         </div>
       </div>

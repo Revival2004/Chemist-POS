@@ -1,23 +1,32 @@
 import { jsPDF } from 'jspdf';
-import { formatKES, formatTimestamp, sanitizeProductPhotoUrl } from './clinical';
+import { formatKES, formatTimestamp, getSaleCashSummary, sanitizeProductPhotoUrl } from './clinical';
+import { computeEtimsTaxSummary, generateEtimsQrDataUrl } from './etims';
 import { Sale, StoreSettings } from '../types/pharmacy';
 
-const FALLBACK_BLUECROSS_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+const FALLBACK_POS_BULB_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#1E3A8A"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="160" y2="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0F172A"/>
     </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="54%" r="36%">
+      <stop offset="0%" stop-color="#FEF08A" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FEF08A" stop-opacity="0"/>
+    </radialGradient>
   </defs>
   <rect x="0" y="0" width="160" height="160" rx="34" fill="url(#bg)"/>
-  <g transform="translate(22,22) scale(3.22)">
-    <path d="M13.5 5.5C13.5 4.67157 14.1716 4 15 4H21C21.8284 4 22.5 4.67157 22.5 5.5V13.5H30.5C31.3284 13.5 32 14.1716 32 15V21C32 21.8284 31.3284 22.5 30.5 22.5H22.5V30.5C22.5 31.3284 21.8284 32 21 32H15C14.1716 32 13.5 31.3284 13.5 30.5V22.5H5.5C4.67157 22.5 4 21.8284 4 21V15C4 14.1716 4.67157 13.5 5.5 13.5H13.5V5.5Z" fill="#FFFFFF"/>
-    <path d="M19.5 6.5C19.5 4.2 21.3 2.5 23.6 2.5C25.9 2.5 27.5 4.2 27.5 6.5V9.5C27.5 12.2 25.4 14.2 22.8 14.2" fill="none" stroke="#1E3A8A" stroke-width="2.1" stroke-linecap="round"/>
-    <circle cx="19.5" cy="7.2" r="1.2" fill="#1D4ED8"/>
-    <circle cx="27.5" cy="7.2" r="1.2" fill="#1D4ED8"/>
-    <path d="M22.8 14.2C20 14.2 18 16.3 18 19.2V22.8C18 25.5 15.8 27.3 13.3 27.3C10.9 27.3 9.2 25.6 9.2 23.3V21.5" fill="none" stroke="#1E3A8A" stroke-width="2.1" stroke-linecap="round"/>
-    <circle cx="9.2" cy="19.2" r="2.7" fill="#3B82F6" stroke="#1E3A8A" stroke-width="1.6"/>
-    <circle cx="9.2" cy="19.2" r="0.9" fill="#FFFFFF"/>
+  <circle cx="80" cy="85" r="52" fill="url(#glow)"/>
+  <g transform="scale(0.3125)">
+    <path d="M256 36V88" stroke="#FDE68A" stroke-width="22" stroke-linecap="round"/>
+    <rect x="196" y="84" width="120" height="56" rx="20" fill="#E2E8F0"/>
+    <path d="M206 162H306" stroke="#CBD5E1" stroke-width="24" stroke-linecap="round"/>
+    <path d="M202 170H310L320 208C348 228 366 260 364 296C360 350 314 390 256 390C198 390 152 350 148 296C146 260 164 228 192 208L202 170Z" fill="#FEF08A" stroke="#FFFFFF" stroke-width="20" stroke-linejoin="round"/>
+    <path d="M232 204V256L256 294L280 256V204" stroke="#B45309" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M256 424V468" stroke="#FEF08A" stroke-width="24" stroke-linecap="round"/>
+    <path d="M148 398L114 432" stroke="#FEF08A" stroke-width="24" stroke-linecap="round"/>
+    <path d="M364 398L398 432" stroke="#FEF08A" stroke-width="24" stroke-linecap="round"/>
+    <path d="M98 296H56" stroke="#FEF08A" stroke-width="24" stroke-linecap="round"/>
+    <path d="M456 296H414" stroke="#FEF08A" stroke-width="24" stroke-linecap="round"/>
   </g>
 </svg>`;
 
@@ -95,7 +104,7 @@ async function resolveBusinessLogoPng(logoUrl?: string): Promise<string | null> 
   }
 
   try {
-    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(FALLBACK_BLUECROSS_SVG)}`;
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(FALLBACK_POS_BULB_SVG)}`;
     const img = await loadImage(svgDataUrl);
     const png = renderImageToSquarePng(img);
     return png || null;
@@ -108,14 +117,15 @@ export interface GeneratedPdfResult {
   blob: Blob;
   base64: string;
   filename: string;
+  logoDataUrl?: string | null;
 }
 
-function pdfToResult(doc: jsPDF, filename: string): GeneratedPdfResult {
+function pdfToResult(doc: jsPDF, filename: string, logoDataUrl?: string | null): GeneratedPdfResult {
   const blob = doc.output('blob');
   const dataUri = doc.output('datauristring');
   const commaIdx = dataUri.indexOf(',');
   const base64 = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : '';
-  return { blob, base64, filename };
+  return { blob, base64, filename, logoDataUrl };
 }
 
 export function downloadPdfBlob(blob: Blob, filename: string): void {
@@ -143,11 +153,11 @@ export async function generateReceiptPdf(
 
   measurer.setFont('helvetica', 'bold');
   measurer.setFontSize(12);
-  const nameLines = measurer.splitTextToSize(settings.pharmacyName || 'BlueCross POS', contentWidth);
+  const nameLines = measurer.splitTextToSize(settings.pharmacyName || 'Insight POS', contentWidth);
 
   measurer.setFont('helvetica', 'normal');
   measurer.setFontSize(8);
-  const branchAddr = [settings.branchName, settings.address].filter(Boolean).join(' · ');
+  const branchAddr = [sale.branchName || settings.branchName, settings.address].filter(Boolean).join(' · ');
   const branchLines = branchAddr ? measurer.splitTextToSize(branchAddr, contentWidth) : [];
   const licenseText = [
     settings.ppbLicense ? `PPB: ${settings.ppbLicense}` : '',
@@ -158,19 +168,29 @@ export async function generateReceiptPdf(
   const licenseLines = licenseText ? measurer.splitTextToSize(licenseText, contentWidth) : [];
 
   const footerLines = measurer.splitTextToSize(
-    settings.receiptFooter || 'Thank you for choosing BlueCross POS.',
+    settings.receiptFooter || 'Thank you for choosing Insight POS.',
     contentWidth
   );
 
+  const cashSummary = getSaleCashSummary(sale.payments);
+  const etimsSummary = computeEtimsTaxSummary(sale.items);
+  const isFiscalized = Boolean(
+    sale.etims?.status === 'fiscalized' && sale.etims.rcptSign
+  );
+  const etimsQrPng =
+    isFiscalized && sale.etims?.qrUrl
+      ? await generateEtimsQrDataUrl(sale.etims.qrUrl)
+      : '';
+
   // Estimate required height accurately
-  let estimatedH = 10; // top padding
+  let estimatedH = 12; // top padding
   if (logoPng) estimatedH += 19;
   estimatedH += nameLines.length * 5.2;
   estimatedH += branchLines.length * 3.8;
   estimatedH += 4.2; // phone
   if (licenseLines.length > 0) estimatedH += licenseLines.length * 3.8;
   estimatedH += 6; // header dashed divider
-  estimatedH += 16; // receipt meta block (receipt, cashier, patient, date, status)
+  estimatedH += 20 + (sale.etims?.buyerPin ? 4.2 : 0); // receipt meta block
   estimatedH += 5; // meta divider
   for (const item of sale.items) {
     measurer.setFont('helvetica', 'bold');
@@ -179,11 +199,20 @@ export async function generateReceiptPdf(
     estimatedH += titleLines.length * 4 + 5.2;
   }
   estimatedH += 6; // items divider
-  estimatedH += 24 + (sale.discountTotal > 0 ? 4.2 : 0); // totals block
-  estimatedH += 7 + sale.payments.length * 4.5; // payments block
+  estimatedH +=
+    26 +
+    (sale.discountTotal > 0 ? 4.2 : 0) +
+    (etimsSummary.taxAmtE > 0 ? 4.2 : 0); // totals + KRA tax buckets
+  const payerExtraLines = sale.payments.filter((p) => p.payerName).length;
+  estimatedH += 8 + sale.payments.length * 4.5 + payerExtraLines * 3.8 + (cashSummary.cashTendered > 0 ? 9 : 0); // payments + payer names + cash tendered/change block
+  if (isFiscalized) {
+    estimatedH += 22 + (etimsQrPng ? 32 : 0) + (sale.etims?.creditNoteNo ? 4.5 : 0);
+  } else if (sale.etims || settings.etimsEnabled) {
+    estimatedH += 12;
+  }
   estimatedH += 8 + footerLines.length * 4 + 8; // footer + bottom padding
 
-  const pageHeight = Math.max(125, Math.ceil(estimatedH));
+  const pageHeight = Math.max(130, Math.ceil(estimatedH));
   const doc = new jsPDF({ unit: 'mm', format: [pageWidth, pageHeight] });
 
   let y = 8;
@@ -244,10 +273,12 @@ export async function generateReceiptPdf(
 
   doc.setTextColor(71, 85, 105);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Cashier: ${sale.cashierName}`, marginX, y);
+  doc.text(`Attendant: ${sale.cashierName}`, marginX, y);
   y += 3.8;
-  if (sale.patientName) {
-    doc.text(`Patient: ${sale.patientName}`, marginX, y);
+  doc.text(`Customer: ${sale.patientName || 'Walk-in Customer'}`, marginX, y);
+  y += 3.8;
+  if (sale.etims?.buyerPin) {
+    doc.text(`Buyer KRA PIN: ${sale.etims.buyerPin}`, marginX, y);
     y += 3.8;
   }
 
@@ -298,8 +329,11 @@ export async function generateReceiptPdf(
   if (sale.discountTotal > 0) {
     drawSummaryRow('Discounts', `-${formatKES(sale.discountTotal)}`);
   }
-  drawSummaryRow('VAT Exempt Supply', formatKES(sale.exemptTotal));
-  drawSummaryRow(`Included VAT (${settings.defaultVatRate}%)`, formatKES(sale.vatTotal));
+  drawSummaryRow('Tax A (Exempt 0%)', formatKES(etimsSummary.taxblAmtA));
+  drawSummaryRow('Tax B (16% VAT)', formatKES(etimsSummary.taxAmtB));
+  if (etimsSummary.taxAmtE > 0) {
+    drawSummaryRow('Tax E (8% VAT)', formatKES(etimsSummary.taxAmtE));
+  }
 
   y += 0.5;
   doc.setDrawColor(148, 163, 184);
@@ -324,9 +358,93 @@ export async function generateReceiptPdf(
   doc.setTextColor(71, 85, 105);
   for (const p of sale.payments) {
     const label = `${p.method.toUpperCase()}${p.reference ? ` (${p.reference})` : ''}`;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
     doc.text(label, marginX, y);
     doc.text(formatKES(p.amount), pageWidth - marginX, y, { align: 'right' });
     y += 3.9;
+    if (p.payerName) {
+      doc.setFontSize(7.2);
+      doc.setTextColor(4, 120, 87);
+      doc.text(`Paid by: ${p.payerName}`, marginX + 2, y);
+      y += 3.6;
+    }
+  }
+
+  if (cashSummary.cashTendered > 0) {
+    y += 0.8;
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Cash Tendered', marginX, y);
+    doc.text(formatKES(cashSummary.cashTendered), pageWidth - marginX, y, { align: 'right' });
+    y += 3.9;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(16, 42, 67);
+    doc.text('Change Given', marginX, y);
+    doc.text(formatKES(cashSummary.changeGiven), pageWidth - marginX, y, { align: 'right' });
+    y += 4.1;
+  }
+
+  if (isFiscalized && sale.etims) {
+    y += 2;
+    drawDashedLine(y);
+    y += 4.5;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('KRA eTIMS FISCAL TAX INVOICE', centerX, y, { align: 'center' });
+    y += 4;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    if (sale.etims.cuInvoiceNo) {
+      doc.text('CU Invoice No:', marginX, y);
+      doc.text(sale.etims.cuInvoiceNo, pageWidth - marginX, y, { align: 'right' });
+      y += 3.6;
+    }
+    if (sale.etims.scuId) {
+      doc.text('SCU ID:', marginX, y);
+      doc.text(sale.etims.scuId, pageWidth - marginX, y, { align: 'right' });
+      y += 3.6;
+    }
+    doc.text('Receipt Sign:', marginX, y);
+    doc.text(sale.etims.rcptSign || '', pageWidth - marginX, y, { align: 'right' });
+    y += 3.6;
+    if (sale.etims.sdcDateTime) {
+      doc.text('SDC Timestamp:', marginX, y);
+      doc.text(sale.etims.sdcDateTime, pageWidth - marginX, y, { align: 'right' });
+      y += 3.6;
+    }
+    if (sale.etims.creditNoteNo) {
+      doc.text('Credit Note No:', marginX, y);
+      doc.text(sale.etims.creditNoteNo, pageWidth - marginX, y, { align: 'right' });
+      y += 3.6;
+    }
+    if (etimsQrPng) {
+      y += 1.2;
+      const qrSize = 26;
+      doc.addImage(etimsQrPng, 'PNG', centerX - qrSize / 2, y, qrSize, qrSize);
+      y += qrSize + 2.5;
+    }
+  } else if (sale.etims || settings.etimsEnabled) {
+    y += 2;
+    drawDashedLine(y);
+    y += 4.2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
+    doc.setTextColor(100, 116, 139);
+    const statusLabel =
+      sale.etims?.status === 'queued_offline'
+        ? 'KRA eTIMS: Queued Offline (Pending Sync)'
+        : sale.etims?.status === 'failed'
+        ? 'KRA eTIMS: Pending Retry (Submission Failed)'
+        : 'KRA eTIMS: Pending OSCU Submission';
+    doc.text(statusLabel, centerX, y, { align: 'center' });
+    y += 3.5;
   }
 
   y += 2;
@@ -340,7 +458,7 @@ export async function generateReceiptPdf(
   doc.text(footerLines, centerX, y, { align: 'center' });
 
   const safeReceipt = sale.receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return pdfToResult(doc, `Receipt-${safeReceipt}.pdf`);
+  return pdfToResult(doc, `Receipt-${safeReceipt}.pdf`, logoPng);
 }
 
 export async function generateDosageLabelsPdf(
@@ -379,7 +497,7 @@ export async function generateDosageLabelsPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(30, 58, 138);
-    doc.text(settings.pharmacyName || 'BlueCross POS', marginX + (logoPng ? 14 : 4), innerY + 3.5);
+    doc.text(settings.pharmacyName || 'Insight POS', marginX + (logoPng ? 14 : 4), innerY + 3.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);

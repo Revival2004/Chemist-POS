@@ -1,17 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { serverTimestamp, writeBatch } from 'firebase/firestore';
 import { PackagePlus, ShoppingCart, SlidersHorizontal, X } from 'lucide-react';
 import { ProductCameraCapture } from './ProductCameraCapture';
+import { ProductImage } from './ProductMedia';
 import {
   daysUntilExpiry,
   formatKES,
   generateDocId,
   getFefoBatches,
+  logAuditEvent,
+  MAIN_BRANCH_ID,
   sanitizeProductPhotoUrl,
   sanitizeString,
 } from '../lib/clinical';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isNetworkOrOfflineError, OfflineQueuedOp } from '../lib/offlineCache';
+import { scopedDoc } from '../lib/tenantScope';
 import { removeSessionProgress, useSessionState } from '../lib/sessionProgress';
+import { getIndustryCatalogConfig, type IndustryId, resolveIndustryDefinition } from '../lib/industryRegistry';
 import {
   BLUEPRINT_LIMITS,
   InventoryBatch,
@@ -25,9 +31,13 @@ interface ProductQuickActionModalProps {
   batches: InventoryBatch[];
   suppliers: Supplier[];
   staff: StaffMember;
+  activeBranchId?: string;
+  activeBranchName?: string;
+  industryId?: IndustryId;
   isOffline?: boolean;
   onNewSale: (product: Product) => void;
   onGoToInventory: () => void;
+  onQueueOfflineOp?: (op: OfflineQueuedOp) => void;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   onClose: () => void;
 }
@@ -55,9 +65,13 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
   batches,
   suppliers,
   staff,
+  activeBranchId = MAIN_BRANCH_ID,
+  activeBranchName = 'Main Branch',
+  industryId,
   isOffline = false,
   onNewSale,
   onGoToInventory,
+  onQueueOfflineOp,
   onNotify,
   onClose,
 }) => {
@@ -119,6 +133,11 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
     onClose();
   };
 
+  const activeIndustry = resolveIndustryDefinition(industryId);
+  const catalogCfg = getIndustryCatalogConfig(activeIndustry.id);
+  const isPharmacy = catalogCfg.isPharmacy;
+  const managerNoun = catalogCfg.managerNoun;
+
   const isPharmacistOrAdmin = staff.role === 'admin' || staff.role === 'pharmacist';
   const fefoBatches = getFefoBatches(product.id, batches);
   const totalSellable = fefoBatches.reduce((s, b) => s + b.qtyRemaining, 0);
@@ -126,12 +145,8 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
 
   const handleQuickAddBatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isOffline) {
-      onNotify('Adding new stock batches is unavailable while offline.', 'info');
-      return;
-    }
     if (!isPharmacistOrAdmin) {
-      onNotify('Only Pharmacists or Admins can receive new stock batches.', 'error');
+      onNotify(`Only ${managerNoun}s or Admins can receive new stock batches.`, 'error');
       return;
     }
     if (!BLUEPRINT_LIMITS.expiryPattern.test(expiryDate)) {
@@ -144,36 +159,89 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
     const now = serverTimestamp();
     const safeNewPhoto = sanitizeProductPhotoUrl(photoUrl);
     const existingPhoto = sanitizeProductPhotoUrl(product.photoUrl);
+    const cleanBatchNumber = sanitizeString(batchNumber, BLUEPRINT_LIMITS.batchNumberMax);
+    const cleanBranchName = sanitizeString(activeBranchName, BLUEPRINT_LIMITS.branchNameMax);
+    const safeQty = Math.max(1, Number(qtyReceived) || 1);
+    const safeCost = Math.max(0, Number(costPrice) || 0);
+    const safeSell = Math.max(0, Number(sellingPrice) || 0);
+    const batchStatus: 'active' | 'expired' = daysUntilExpiry(expiryDate) <= 0 ? 'expired' : 'active';
+
+    const queueBatchOffline = () => {
+      if (!onQueueOfflineOp) {
+        onNotify('Offline batch queueing is unavailable right now.', 'error');
+        return;
+      }
+      onQueueOfflineOp({
+        id: generateDocId('qop'),
+        type: 'batch_receive',
+        createdAtIso: new Date().toISOString(),
+        batchId,
+        productId: product.id,
+        batchNumber: cleanBatchNumber,
+        expiryDate,
+        qtyReceived: safeQty,
+        costPrice: safeCost,
+        sellingPrice: safeSell,
+        supplierId,
+        branchId: activeBranchId,
+        branchName: cleanBranchName,
+        status: batchStatus,
+        createdByUid: staff.uid,
+        ...(safeNewPhoto !== existingPhoto ? { updatedProductPhotoUrl: safeNewPhoto } : {}),
+      });
+      onNotify(`Offline Mode: Batch ${cleanBatchNumber} (${safeQty} units) queued locally for sync.`, 'info');
+      handleCloseClean();
+    };
+
+    if (isOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queueBatchOffline();
+      setSaving(false);
+      return;
+    }
 
     try {
       const wb = writeBatch(db);
-      wb.set(doc(db, 'batches', batchId), {
+      wb.set(scopedDoc(db, 'batches', batchId), {
         productId: product.id,
-        batchNumber: sanitizeString(batchNumber, BLUEPRINT_LIMITS.batchNumberMax),
+        batchNumber: cleanBatchNumber,
         expiryDate,
-        qtyReceived: Math.max(1, Number(qtyReceived) || 1),
-        qtyRemaining: Math.max(1, Number(qtyReceived) || 1),
-        costPrice: Math.max(0, Number(costPrice) || 0),
-        sellingPrice: Math.max(0, Number(sellingPrice) || 0),
+        qtyReceived: safeQty,
+        qtyRemaining: safeQty,
+        costPrice: safeCost,
+        sellingPrice: safeSell,
         supplierId,
-        status: daysUntilExpiry(expiryDate) <= 0 ? 'expired' : 'active',
+        branchId: activeBranchId,
+        branchName: cleanBranchName,
+        status: batchStatus,
         createdByUid: staff.uid,
         receivedAt: now,
         updatedAt: now,
       });
 
       if (safeNewPhoto !== existingPhoto) {
-        wb.update(doc(db, 'products', product.id), {
+        wb.update(scopedDoc(db, 'products', product.id), {
           photoUrl: safeNewPhoto,
           updatedAt: now,
         });
       }
 
       await wb.commit();
-      onNotify(`Added batch ${batchNumber} (${qtyReceived} units) to ${product.brandName}.`, 'success');
+      void logAuditEvent({
+        action: 'receive_batch',
+        category: 'inventory',
+        summary: `Received ${safeQty} units of ${product.brandName} (Batch ${cleanBatchNumber}) at ${activeBranchName}`,
+        entityId: batchId,
+        staff,
+        branchId: activeBranchId,
+      });
+      onNotify(`Added batch ${cleanBatchNumber} (${safeQty} units) to ${product.brandName}.`, 'success');
       handleCloseClean();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `batches/${batchId}`);
+      if (isNetworkOrOfflineError(error)) {
+        queueBatchOffline();
+      } else {
+        handleFirestoreError(error, OperationType.CREATE, `batches/${batchId}`);
+      }
     } finally {
       setSaving(false);
     }
@@ -188,13 +256,11 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
       >
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            {sanitizeProductPhotoUrl(addingStock ? photoUrl : product.photoUrl) && (
-              <img
-                src={sanitizeProductPhotoUrl(addingStock ? photoUrl : product.photoUrl)}
-                alt={product.brandName}
-                className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-50 dark:bg-slate-800"
-              />
-            )}
+            <ProductImage
+              product={{ ...product, photoUrl: addingStock ? photoUrl : product.photoUrl }}
+              objectFit="contain"
+              className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 p-0.5 shrink-0"
+            />
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-mono-num font-semibold text-blue-700 dark:text-blue-400 break-words">
                 {product.sku} · {product.category}
@@ -241,10 +307,14 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
             </div>
 
             <div className="text-xs text-slate-600 dark:text-slate-400 flex flex-wrap gap-2">
-              <span>{product.isRxRequired ? 'Rx Required' : 'Over-the-Counter (OTC)'}</span>
-              <span>·</span>
-              <span>{product.taxCategory === 'standard' ? 'Standard VAT 16%' : 'VAT Exempt (0%)'}</span>
-              {product.isControlled && (
+              {isPharmacy && (
+                <>
+                  <span>{product.isRxRequired ? 'Rx Required' : 'Over-the-Counter (OTC)'}</span>
+                  <span>·</span>
+                </>
+              )}
+              <span>{product.taxCategory === 'standard' ? 'Standard VAT 16%' : catalogCfg.exemptLabel}</span>
+              {isPharmacy && product.isControlled && (
                 <>
                   <span>·</span>
                   <span className="font-semibold text-red-600">Controlled Schedule</span>
@@ -270,13 +340,11 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
               {isPharmacistOrAdmin && (
                 <button
                   type="button"
-                  disabled={isOffline}
-                  title={isOffline ? 'Unavailable offline' : undefined}
                   onClick={() => setAddingStock(true)}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                 >
                   <PackagePlus className="w-4 h-4" />
-                  {isOffline ? 'Add Stock (Unavailable Offline)' : 'Add Stock (+ Receive New Batch)'}
+                  Add Stock (+ Receive New Batch)
                 </button>
               )}
 
@@ -300,11 +368,13 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
                 value={photoUrl}
                 onChange={setPhotoUrl}
                 onNotify={onNotify}
-                title="Product Pack Photo (Stock-In Verification)"
-                subtitle="Take a picture or attach a photo while receiving this stock batch"
+                title={isPharmacy ? 'Product Pack Photo (Stock-In Verification)' : `${activeIndustry.itemNoun} Photo (Stock-In Verification)`}
+                subtitle="Take a picture or attach a photo while receiving this stock lot"
               />
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Batch Number *</label>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {isPharmacy ? 'Batch Number *' : 'Lot / Reference Number *'}
+                </label>
                 <input
                   type="text"
                   required
@@ -315,7 +385,9 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Expiry Date *</label>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {isPharmacy ? 'Expiry Date *' : 'Expiry / Warranty Review Date *'}
+                  </label>
                   <input
                     type="date"
                     required
@@ -386,7 +458,7 @@ export const ProductQuickActionModal: React.FC<ProductQuickActionModalProps> = (
               </button>
               <button
                 type="submit"
-                disabled={saving || isOffline}
+                disabled={saving}
                 className="px-5 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
               >
                 {saving ? 'Saving…' : 'Commit New Batch'}

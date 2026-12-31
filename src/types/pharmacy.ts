@@ -1,11 +1,22 @@
-export type StaffRole = 'admin' | 'pharmacist' | 'cashier';
+import type { IndustryId } from '../lib/industryRegistry';
+
+export type StaffRole = 'admin' | 'pharmacist' | 'accountant' | 'cashier';
 export type TaxCategory = 'exempt' | 'standard';
+export type EtimsTaxType = 'A' | 'B' | 'C' | 'D' | 'E';
 export type BatchStatus = 'active' | 'quarantined' | 'expired';
 export type RxStatus = 'pending' | 'verified' | 'dispensed' | 'cancelled';
 export type SaleStatus = 'completed' | 'partially_returned' | 'refunded';
-export type PaymentMethod = 'cash' | 'mpesa' | 'card' | 'insurance';
-export type PoStatus = 'draft' | 'ordered' | 'received' | 'cancelled';
-export type AdjustmentReason = 'expired_writeoff' | 'damaged' | 'recount' | 'return_restock';
+export type PaymentMethod = 'cash' | 'mpesa' | 'card' | 'insurance' | 'credit';
+export type PoStatus = 'draft' | 'ordered' | 'partially_received' | 'received' | 'cancelled';
+export type PoPaymentStatus = 'unpaid' | 'partial' | 'paid';
+export type AdjustmentReason =
+  | 'expired_writeoff'
+  | 'damaged'
+  | 'recount'
+  | 'return_restock'
+  | 'transfer_out'
+  | 'transfer_in';
+export type LoyaltyTier = 'Bronze' | 'Silver' | 'Gold';
 
 // Synchronized verbatim with firebase-blueprint.json constraints
 export const BLUEPRINT_LIMITS = {
@@ -41,18 +52,39 @@ export const BLUEPRINT_LIMITS = {
   darajaKeyMax: 200,
   darajaPasskeyMax: 240,
   callbackUrlMax: 240,
+  etimsCodeMax: 60,
+  etimsKeyMax: 240,
   photoUrlMax: 65000,
 } as const;
+
+export interface BusinessAccount {
+  id: string;
+  name: string;
+  industryId: IndustryId;
+  ownerUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  phone?: string;
+  address?: string;
+  mainBranchName?: string;
+  status: 'active' | 'suspended';
+  isDefaultLegacy?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
 
 export interface StaffMember {
   id: string;
   uid: string;
   email: string;
   displayName: string;
+  photoUrl?: string;
   role: StaffRole;
   active: boolean;
   ppbLicense?: string;
   inviteCode?: string;
+  branchId?: string;
+  branchName?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -68,6 +100,8 @@ export interface StaffInvite {
   invitedByUid: string;
   invitedByName: string;
   claimedByUid?: string;
+  expiresAt?: unknown;
+  expiresAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -76,6 +110,7 @@ export type AutoReportCadence = 'on_eod_close' | 'daily_scheduled' | 'both';
 
 export interface StoreSettings {
   pharmacyName: string;
+  industryId?: IndustryId;
   branchName: string;
   phone: string;
   address: string;
@@ -94,9 +129,53 @@ export interface StoreSettings {
   autoReportEmail?: string;
   autoReportCadence?: AutoReportCadence;
   autoReportTime?: string;
+  businessDayEndTime?: string;
+  autoPrintMpesaReceipt?: boolean;
   lastAutoReportDate?: string;
+  loyaltyEnabled?: boolean;
+  loyaltyPointsPer100Kes?: number;
+  loyaltyRedeemKesPerPoint?: number;
+  loyaltyTierSilverThreshold?: number;
+  loyaltyTierGoldThreshold?: number;
+  etimsEnabled?: boolean;
+  etimsBhfId?: string;
+  etimsScuId?: string;
+  etimsEnv?: 'sandbox' | 'production';
+  etimsAutoSubmit?: boolean;
   updatedByUid?: string;
   updatedAt?: unknown;
+}
+
+export interface Branch {
+  id: string;
+  name: string;
+  code: string;
+  phone?: string;
+  address?: string;
+  kraPin?: string;
+  ppbLicense?: string;
+  isMainBranch?: boolean;
+  active: boolean;
+  createdByUid?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BranchTransfer {
+  id: string;
+  fromBranchId: string;
+  fromBranchName: string;
+  toBranchId: string;
+  toBranchName: string;
+  productId: string;
+  productName: string;
+  batchId: string;
+  batchNumber: string;
+  qtyTransferred: number;
+  notes?: string;
+  performedByUid: string;
+  performedByName: string;
+  createdAt?: unknown;
 }
 
 export interface Product {
@@ -105,6 +184,8 @@ export interface Product {
   barcode?: string;
   brandName: string;
   genericName: string;
+  activeIngredient?: string;
+  manufacturer?: string;
   category: string;
   dosageForm: string;
   strength?: string;
@@ -114,9 +195,15 @@ export interface Product {
   drugClass?: string;
   interactionTags: string[];
   taxCategory: TaxCategory;
+  etimsItemClsCd?: string;
+  etimsTaxTyCd?: EtimsTaxType;
   reorderLevel: number;
   defaultSellingPrice: number;
+  latestCostPrice?: number;
+  weightedAvgCost?: number;
+  lastPurchaseDate?: string; // YYYY-MM-DD
   photoUrl?: string;
+  branchId?: string;
   active: boolean;
   createdByUid?: string;
   createdAt?: unknown;
@@ -133,25 +220,104 @@ export interface InventoryBatch {
   costPrice: number;
   sellingPrice: number;
   supplierId?: string;
+  supplierName?: string;
+  purchaseDate?: string; // YYYY-MM-DD
+  notes?: string;
   poId?: string;
+  branchId?: string;
+  branchName?: string;
   status: BatchStatus;
   createdByUid?: string;
   receivedAt?: unknown;
   updatedAt?: unknown;
 }
 
+export interface PriceHistoryEntry {
+  id: string;
+  productId: string;
+  productName: string;
+  entryType: 'purchase' | 'selling_price';
+  dateStr: string; // YYYY-MM-DD
+  qtyReceived?: number;
+  buyingPrice?: number;
+  totalCost?: number;
+  prevStockQty?: number;
+  prevWeightedAvgCost?: number;
+  newWeightedAvgCost?: number;
+  oldSellingPrice?: number;
+  newSellingPrice?: number;
+  supplierId?: string;
+  supplierName?: string;
+  reference: string;
+  batchId?: string;
+  branchId?: string;
+  notes?: string;
+  performedByUid: string;
+  performedByName: string;
+  createdAt?: unknown;
+}
+
 export interface Patient {
   id: string;
   fullName: string;
   phone: string;
+  email?: string;
+  customerRef?: string;
   dateOfBirth?: string;
   gender: 'Female' | 'Male' | 'Other';
   insuranceProvider?: string;
   insuranceMemberNo?: string;
   allergies: string[];
   chronicConditions: string[];
+  kraPin?: string;
   notes?: string;
+  loyaltyPoints?: number;
+  lifetimeSpend?: number;
+  loyaltyTier?: LoyaltyTier;
+  creditLimit?: number;
+  creditBalance?: number;
   createdByUid?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CreditPayment {
+  id: string;
+  patientId: string;
+  patientName: string;
+  type: 'charge' | 'repayment';
+  amount: number;
+  method: 'cash' | 'mpesa' | 'card' | 'bank' | 'credit';
+  reference?: string;
+  notes?: string;
+  balanceBefore: number;
+  balanceAfter: number;
+  saleId?: string;
+  branchId?: string;
+  branchName?: string;
+  recordedByUid: string;
+  recordedByName: string;
+  createdAt?: unknown;
+}
+
+export type RequestedItemStatus = 'pending' | 'ordered' | 'stocked' | 'notified';
+export type RequestedItemUrgency = 'low' | 'normal' | 'high';
+
+export interface RequestedItem {
+  id: string;
+  itemName: string;
+  category?: string;
+  qtyRequested: number;
+  requestCount: number;
+  customerName?: string;
+  customerPhone?: string;
+  notes?: string;
+  urgency: RequestedItemUrgency;
+  status: RequestedItemStatus;
+  branchId?: string;
+  branchName?: string;
+  createdByUid: string;
+  createdByName: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -162,6 +328,8 @@ export interface PrescriptionItem {
   dosageInstructions: string;
   durationDays: number;
   qtyPrescribed: number;
+  dispensedQty?: number;
+  dispensedAt?: string;
 }
 
 export interface Prescription {
@@ -177,6 +345,7 @@ export interface Prescription {
   verifiedByUid?: string;
   verifiedByName?: string;
   saleId?: string;
+  branchId?: string;
   createdByUid?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -193,6 +362,8 @@ export interface SaleItem {
   costPrice: number;
   discount: number;
   taxCategory: TaxCategory;
+  etimsTaxTyCd?: EtimsTaxType;
+  etimsItemClsCd?: string;
   vatAmount: number;
   lineTotal: number;
   dosageLabel?: string;
@@ -202,6 +373,44 @@ export interface PaymentSplit {
   method: PaymentMethod;
   amount: number;
   reference?: string;
+  payerName?: string;
+  tendered?: number;
+  change?: number;
+}
+
+export interface EtimsTaxSummary {
+  taxblAmtA: number;
+  taxblAmtB: number;
+  taxblAmtC: number;
+  taxblAmtD: number;
+  taxblAmtE: number;
+  taxAmtA: number;
+  taxAmtB: number;
+  taxAmtC: number;
+  taxAmtD: number;
+  taxAmtE: number;
+  totTaxblAmt: number;
+  totTaxAmt: number;
+}
+
+export interface SaleEtimsRecord {
+  status: 'not_submitted' | 'fiscalized' | 'queued_offline' | 'failed';
+  env: 'sandbox' | 'production';
+  invcNo?: number;
+  cuInvoiceNo?: string;
+  rcptSign?: string;
+  intrlData?: string;
+  sdcDateTime?: string;
+  scuId?: string;
+  bhfId?: string;
+  qrUrl?: string;
+  buyerPin?: string;
+  creditNoteNo?: string;
+  creditNoteSign?: string;
+  totTaxblAmt?: number;
+  totTaxAmt?: number;
+  errorMessage?: string;
+  submittedAt?: string;
 }
 
 export interface Sale {
@@ -213,6 +422,8 @@ export interface Sale {
   patientId?: string;
   patientName?: string;
   rxId?: string;
+  branchId?: string;
+  branchName?: string;
   items: SaleItem[];
   subtotal: number;
   discountTotal: number;
@@ -220,6 +431,10 @@ export interface Sale {
   exemptTotal: number;
   grandTotal: number;
   payments: PaymentSplit[];
+  loyaltyPointsEarned?: number;
+  loyaltyPointsRedeemed?: number;
+  loyaltyDiscountKes?: number;
+  etims?: SaleEtimsRecord;
   status: SaleStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -229,6 +444,8 @@ export interface Shift {
   id: string;
   staffUid: string;
   staffName: string;
+  branchId?: string;
+  branchName?: string;
   openingFloat: number;
   expectedCash: number;
   countedCash?: number;
@@ -264,6 +481,7 @@ export interface PurchaseOrderItem {
   productId: string;
   productName: string;
   qtyOrdered: number;
+  qtyReceived?: number;
   unitCost: number;
   lineTotal: number;
 }
@@ -273,8 +491,12 @@ export interface PurchaseOrder {
   poNumber: string;
   supplierId: string;
   supplierName: string;
+  branchId?: string;
+  branchName?: string;
   items: PurchaseOrderItem[];
   totalCost: number;
+  paidAmount?: number;
+  paymentStatus?: PoPaymentStatus;
   expectedDate?: string;
   notes?: string;
   status: PoStatus;
@@ -284,12 +506,31 @@ export interface PurchaseOrder {
   updatedAt?: unknown;
 }
 
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  poId?: string;
+  poNumber?: string;
+  amount: number;
+  paymentMethod: 'cash' | 'mpesa' | 'bank';
+  reference?: string;
+  dateStr: string; // YYYY-MM-DD
+  notes?: string;
+  branchId?: string;
+  recordedByUid: string;
+  recordedByName: string;
+  createdAt?: unknown;
+}
+
 export interface StockAdjustment {
   id: string;
   productId: string;
   productName: string;
   batchId: string;
   batchNumber: string;
+  branchId?: string;
+  branchName?: string;
   qtyDelta: number;
   reason: AdjustmentReason;
   notes?: string;
@@ -322,16 +563,50 @@ export interface ClinicalAlert {
   detail: string;
 }
 
-export type PlanTier = 'trial' | 'basic' | 'pro';
+export type PlanTier = 'standard' | 'premium' | 'basic' | 'professional' | 'pro';
+export type BillingCycleId = 'monthly' | 'annual' | '3y' | '4y' | '5y';
+export type SubscriptionLifecycleStatus =
+  | 'active'
+  | 'expiring_soon'
+  | 'expired'
+  | 'pending_payment'
+  | 'cancelled';
+
+export interface PlatformPricingConfig {
+  standardMonthlyKes: number;
+  standardAnnualKes: number;
+  premiumMonthlyKes: number;
+  premiumAnnualKes: number;
+  standard3yKes: number;
+  standard4yKes: number;
+  standard5yKes: number;
+  premium3yKes: number;
+  premium4yKes: number;
+  premium5yKes: number;
+  multiYearEnabled: boolean;
+  gracePeriodDays: number;
+  defaultCycle: BillingCycleId;
+  updatedAt?: string;
+  updatedByEmail?: string;
+}
 
 export interface SubscriptionPlan {
   plan: PlanTier;
   monthlyPriceKes: number;
-  status: 'active' | 'trialing' | 'past_due';
+  cyclePriceKes?: number;
+  billingCycle?: BillingCycleId;
+  status: SubscriptionLifecycleStatus;
+  suspended?: boolean;
+  isLifetime?: boolean;
   billingEmail: string;
   mpesaPhone?: string;
   lastPaymentRef?: string;
+  startDate?: string;
+  expiryDate?: string;
   nextBillingDate: string;
+  daysRemaining?: number;
+  gracePeriodDays?: number;
+  reminderStage?: '7d' | '3d' | '1d' | '0d' | 'expired' | null;
   updatedByUid?: string;
   updatedAt?: unknown;
 }
@@ -339,15 +614,122 @@ export interface SubscriptionPlan {
 export interface BillingInvoice {
   id: string;
   invoiceNumber: string;
-  plan: 'basic' | 'pro';
+  plan: PlanTier;
+  billingCycle?: BillingCycleId;
   amountKes: number;
   paymentMethod: 'mpesa' | 'paystack' | 'card' | 'bank';
   mpesaRef?: string;
   phone?: string;
   billingEmail: string;
-  status: 'paid' | 'pending';
+  billingPeriodStart?: string;
+  billingPeriodEnd?: string;
+  status: 'paid' | 'pending' | 'pending_verification' | 'failed' | 'rejected';
+  failureReason?: string;
   createdByUid?: string;
   createdAt?: unknown;
+}
+
+export interface TenantAccount {
+  tenantId: string;
+  pharmacyName: string;
+  industryId?: IndustryId;
+  ownerUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  phone?: string;
+  plan: 'standard' | 'premium';
+  billingCycle?: BillingCycleId;
+  monthlyPriceKes: number;
+  cyclePriceKes?: number;
+  status: SubscriptionLifecycleStatus;
+  suspended?: boolean;
+  startDate: string;
+  expiryDate: string;
+  daysRemaining: number;
+  lastPaymentRef?: string;
+  lastPaymentMethod?: 'mpesa' | 'paystack' | 'card' | 'bank' | 'admin';
+  lastPaymentAmountKes?: number;
+  isLifetime?: boolean;
+  promoTrialGranted?: boolean;
+  insightOnlineStatus?: 'active' | 'expired' | 'inactive' | 'suspended';
+  insightOnlineExpiryDate?: string;
+  insightOnlineLifetime?: boolean;
+  autoCreatedAt?: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionPaymentRecord {
+  id: string;
+  tenantId: string;
+  pharmacyName: string;
+  industryId?: IndustryId;
+  ownerEmail: string;
+  invoiceNumber: string;
+  plan: 'standard' | 'premium';
+  billingCycle?: BillingCycleId;
+  actionType: 'activation' | 'renewal' | 'upgrade' | 'downgrade' | 'admin_adjustment';
+  amountKes: number;
+  paymentMethod: 'mpesa' | 'paystack' | 'card' | 'bank' | 'admin';
+  paymentReference: string;
+  checkoutRequestId?: string;
+  phone?: string;
+  status: 'paid' | 'pending_verification' | 'failed' | 'rejected';
+  failureReason?: string;
+  verifiedBy?: 'daraja' | 'paystack' | 'super_admin' | 'manual_submission';
+  billingPeriodStart?: string;
+  billingPeriodEnd?: string;
+  createdByUid: string;
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedByEmail?: string;
+}
+
+export interface AdminBillingAuditEntry {
+  id: string;
+  tenantId: string;
+  pharmacyName: string;
+  action: string;
+  details: string;
+  actorUid: string;
+  actorEmail: string;
+  createdAt: string;
+}
+
+export interface SuperAdminBillingOverview {
+  pricingConfig: PlatformPricingConfig;
+  metrics: {
+    totalBusinesses: number;
+    totalPharmacies: number;
+    activeSubscribers: number;
+    expiringSoonCount: number;
+    expiredSubscriptions: number;
+    pendingPaymentCount: number;
+    cancelledCount: number;
+    suspendedBusinesses: number;
+    standardSubscribers: number;
+    premiumSubscribers: number;
+    basicSubscribers: number;
+    professionalSubscribers: number;
+    monthlyRecurringRevenueKes: number;
+    annualRecurringValueKes: number;
+    totalCollectedKes: number;
+    failedPaymentsCount: number;
+    pendingVerificationCount: number;
+  };
+  growthSeries: Array<{
+    month: string;
+    totalTenants: number;
+    standardCount: number;
+    premiumCount: number;
+    basicCount: number;
+    professionalCount: number;
+    mrrKes: number;
+  }>;
+  tenants: TenantAccount[];
+  payments: SubscriptionPaymentRecord[];
+  failedOrPendingPayments: SubscriptionPaymentRecord[];
+  upcomingRenewals: TenantAccount[];
+  auditLogs: AdminBillingAuditEntry[];
 }
 
 export interface MpesaTransaction {
@@ -364,16 +746,31 @@ export interface MpesaTransaction {
   updatedAt?: unknown;
 }
 
+
 export interface MpesaDarajaConfig {
   uid: string;
   stkEnabled: boolean;
   darajaEnv: 'sandbox' | 'production';
   transactionType: 'CustomerPayBillOnline' | 'CustomerBuyGoodsOnline';
   shortCode: string;
+  tillNumber?: string;
   consumerKey: string;
   consumerSecret: string;
   passkey: string;
   callbackUrl: string;
+  updatedAt?: unknown;
+}
+
+export interface EtimsConfig {
+  uid: string;
+  etimsEnabled: boolean;
+  etimsEnv: 'sandbox' | 'production';
+  tin: string;
+  bhfId: string;
+  deviceSerial: string;
+  scuId: string;
+  cmcKey: string;
+  autoSubmitOnSale: boolean;
   updatedAt?: unknown;
 }
 
@@ -402,6 +799,8 @@ export interface Expense {
   paymentMethod: 'cash' | 'mpesa' | 'bank';
   dateStr: string; // YYYY-MM-DD
   notes?: string;
+  branchId?: string;
+  branchName?: string;
   recordedByUid: string;
   recordedByName: string;
   createdAt?: unknown;
@@ -411,6 +810,8 @@ export interface Expense {
 export interface DailyClosure {
   id: string;
   closedDate: string; // YYYY-MM-DD
+  branchId?: string;
+  branchName?: string;
   revenue: number;
   cogs: number;
   grossProfit: number;
@@ -422,6 +823,55 @@ export interface DailyClosure {
   closedByUid: string;
   closedByName: string;
   closedAt?: unknown;
+}
+
+export type NotificationCategory =
+  | 'low_stock'
+  | 'expiry'
+  | 'payment_failed'
+  | 'supplier_balance'
+  | 'stock_adjustment'
+  | 'shift_reminder'
+  | 'purchase_order'
+  | 'subscription_expiry';
+
+export interface NotificationRecord {
+  id: string;
+  category: NotificationCategory;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  entityId?: string;
+  branchId?: string;
+  readByUids: string[];
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AuditLogCategory =
+  | 'sale'
+  | 'inventory'
+  | 'prescription'
+  | 'supplier'
+  | 'branch'
+  | 'staff'
+  | 'reports'
+  | 'settings'
+  | 'billing';
+
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  category: AuditLogCategory;
+  summary: string;
+  entityId?: string;
+  details?: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: StaffRole;
+  branchId?: string;
+  createdAt?: unknown;
 }
 
 export type FontSizePreference = 'compact' | 'standard' | 'large' | 'xlarge';

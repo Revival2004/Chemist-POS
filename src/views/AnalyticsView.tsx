@@ -1,47 +1,65 @@
 import React, { useMemo, useState } from 'react';
 import {
   addDoc,
-  collection,
   deleteDoc,
-  doc,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
 import {
+  BarChart3,
+  Building2,
   Calendar,
   CheckCircle2,
   Clock,
+  CreditCard,
   Download,
+  FileSpreadsheet,
+  FileText,
+  Filter,
   Mail,
+  Package,
   Plus,
+  Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
-  Settings,
-  Target,
-  Trash2,
-  TrendingDown,
+  ShoppingBag,
+  Sparkles,
   TrendingUp,
+  Truck,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ComposedChart,
-  Legend,
-  Line,
-  LineChart,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+  OverviewAndInsightsTab,
+  ReportsKpiGrid,
+  ReportSubTab,
+} from '../components/reports/ReportsKpiAndInsights';
+import { AiAdvisorPanel } from '../components/reports/AiAdvisorPanel';
+import { ProfitAndFinancialTab, SalesReportTab } from '../components/reports/SalesAndProfitTabs';
+import {
+  InventoryAndExpiryTab,
+  ProductPerformanceTab,
+} from '../components/reports/ProductAndInventoryTabs';
+import { GoogleSheetsPanel } from '../components/GoogleSheetsPanel';
+import type { RealtimeSheetsController } from '../hooks/useRealtimeSheetsSync';
+import {
+  CustomersReportTab,
+  MultiBranchReportTab,
+  PaymentReconciliationTab,
+  PurchasesAndSuppliersTab,
+  StaffAndShiftsReportTab,
+} from '../components/reports/OperationsAndBranchTabs';
+import {
+  computeReportsSnapshot,
+  ReportFilterState,
+  ReportPeriodPreset,
+  SalesGrouping,
+} from '../lib/analyticsEngine';
 import {
   buildReportEmailPayload,
-  computeFastMovingStock,
   computeHighMarginProducts,
   daysUntilExpiry,
   downloadExcelCsv,
@@ -49,32 +67,49 @@ import {
   formatTimestamp,
   generateDocId,
   getExpiryTier,
-  getFefoBatches,
-  getStockCategoryGroup,
+  logAuditEvent,
+  MAIN_BRANCH_ID,
+  matchesBranchFilter,
   parseTimestamp,
+  resolveBranchId,
   sanitizeProductPhotoUrl,
   sanitizeString,
-  STOCK_CATEGORY_GROUPS,
   toLocalDateKey,
-  toLocalTimeHHMM,
 } from '../lib/clinical';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isNetworkOrOfflineError, OfflineQueuedOp } from '../lib/offlineCache';
+import { isRootLegacyBusiness, scopedCollection, scopedDoc } from '../lib/tenantScope';
+import { authorizeReportExportApi } from '../lib/billingApi';
+import { exportReportToExcelXml, exportReportToPdf, ReportExportPayload } from '../lib/reportExports';
 import { useSessionState } from '../lib/sessionProgress';
+import { hasFeatureAccess, isSubscriptionOperational } from '../lib/subscriptionPolicy';
+import { PlanUpgradeGate } from '../components/PlanUpgradeGate';
 import {
   BLUEPRINT_LIMITS,
+  Branch,
+  BranchTransfer,
   DailyClosure,
   Expense,
   ExpenseCategory,
   InventoryBatch,
+  MpesaTransaction,
+  Patient,
+  PaymentMethod,
+  Prescription,
   Product,
+  PurchaseOrder,
   Sale,
+  SaleStatus,
   Shift,
   StaffMember,
+  StockAdjustment,
   StoreSettings,
+  SubscriptionPlan,
+  Supplier,
+  SupplierPayment,
+  AuditLogEntry,
+  BusinessAccount,
 } from '../types/pharmacy';
-
-type PeriodFilter = 'today' | 'week' | 'month' | 'date';
-type TimePreset = 'all' | 'morning' | 'afternoon' | 'evening' | 'custom';
 
 interface AnalyticsViewProps {
   staff: StaffMember;
@@ -85,9 +120,51 @@ interface AnalyticsViewProps {
   shifts: Shift[];
   expenses: Expense[];
   dailyClosures: DailyClosure[];
+  suppliers?: Supplier[];
+  purchaseOrders?: PurchaseOrder[];
+  supplierPayments?: SupplierPayment[];
+  adjustments?: StockAdjustment[];
+  patients?: Patient[];
+  prescriptions?: Prescription[];
+  mpesaTransactions?: MpesaTransaction[];
+  branches?: Branch[];
+  branchTransfers?: BranchTransfer[];
+  staffList?: StaffMember[];
+  activeBranchId?: string;
+  onChangeBranchId?: (id: string) => void;
+  subscription?: SubscriptionPlan | null;
+  onOpenBilling?: () => void;
   isOffline?: boolean;
+  activeBusinessId?: string;
+  businessesList?: BusinessAccount[];
+  auditLogs?: AuditLogEntry[];
+  sheetsRealtime?: RealtimeSheetsController;
+  onQueueOfflineOp?: (op: OfflineQueuedOp) => void;
   onInspectProduct?: (product: Product) => void;
   onOpenSettings?: () => void;
+  onNavigateToView?: (
+    tab:
+      | 'home'
+      | 'pos'
+      | 'prescriptions'
+      | 'patients'
+      | 'requested'
+      | 'inventory'
+      | 'suppliers'
+      | 'shifts'
+      | 'analytics'
+      | 'billing'
+      | 'settings'
+  ) => void;
+  onCreatePurchaseOrderFromRestock?: (
+    draftItems: Array<{
+      productId: string;
+      productName: string;
+      qtyOrdered: number;
+      unitCost: number;
+      supplierId?: string;
+    }>
+  ) => void;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -100,14 +177,18 @@ const EXPENSE_CATEGORIES: Array<{ value: ExpenseCategory; label: string }> = [
   { value: 'other', label: 'Other Operating' },
 ];
 
-function getWeekStartMonday(d: Date): Date {
-  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const day = copy.getDay(); // 0 = Sun, 1 = Mon...
-  const diff = day === 0 ? -6 : 1 - day;
-  copy.setDate(copy.getDate() + diff);
-  copy.setHours(0, 0, 0, 0);
-  return copy;
-}
+const PERIOD_PRESETS: Array<{ id: ReportPeriodPreset; label: string }> = [
+  { id: 'today', label: 'Today' },
+  { id: 'yesterday', label: 'Yesterday' },
+  { id: 'this_week', label: 'This Week' },
+  { id: 'last_week', label: 'Last Week' },
+  { id: 'this_month', label: 'This Month' },
+  { id: 'last_month', label: 'Last Month' },
+  { id: 'this_quarter', label: 'This Quarter' },
+  { id: 'this_year', label: 'This Year' },
+  { id: 'last_year', label: 'Last Year' },
+  { id: 'custom', label: 'Custom Dates' },
+];
 
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   staff,
@@ -118,22 +199,71 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   shifts,
   expenses,
   dailyClosures,
+  suppliers = [],
+  purchaseOrders = [],
+  supplierPayments = [],
+  adjustments = [],
+  patients = [],
+  prescriptions = [],
+  mpesaTransactions = [],
+  branches = [],
+  branchTransfers = [],
+  staffList = [],
+  activeBranchId = 'all',
+  onChangeBranchId,
+  subscription,
+  onOpenBilling,
   isOffline = false,
+  activeBusinessId = '',
+  businessesList = [],
+  auditLogs = [],
+  sheetsRealtime,
+  onQueueOfflineOp,
   onInspectProduct,
-  onOpenSettings,
+  onNavigateToView,
+  onCreatePurchaseOrderFromRestock,
   onNotify,
 }) => {
   const todayKey = toLocalDateKey(new Date());
+  const isPharmacistOrAdmin = staff.role === 'admin' || staff.role === 'pharmacist';
+  const isAccountant = staff.role === 'accountant';
+  const isFinanceOrManager = isPharmacistOrAdmin || isAccountant;
+  const canAccessGoogleSheets = staff.role === 'admin' || isAccountant;
+  const isSubActive = subscription ? isSubscriptionOperational(subscription) : true;
+  const canAdvancedExports = subscription ? hasFeatureAccess(subscription, 'advanced_exports') : true;
+  const canSmartInsights = subscription ? hasFeatureAccess(subscription, 'smart_insights') : true;
+  const canAiAdvisor = subscription ? hasFeatureAccess(subscription, 'ai_advisor') : true;
+  const tenantKey = useMemo(
+    () => (activeBusinessId && !isRootLegacyBusiness(activeBusinessId) ? `biz_${activeBusinessId}` : undefined),
+    [activeBusinessId]
+  );
+  const canProfitLoss = subscription ? hasFeatureAccess(subscription, 'profit_loss') : true;
+  const canAdvancedFinancial = subscription ? hasFeatureAccess(subscription, 'advanced_financial_reports') : true;
+  const canCustomerLoyalty = subscription ? hasFeatureAccess(subscription, 'customer_loyalty') : true;
+  const canStaffPerformance = subscription ? hasFeatureAccess(subscription, 'staff_performance') : true;
+  const canBranchReports = subscription ? hasFeatureAccess(subscription, 'consolidated_branch_reports') : true;
+  const canRestockSuggestions = subscription ? hasFeatureAccess(subscription, 'restock_suggestions') : true;
+  const canSwitchBranch =
+    isFinanceOrManager && canBranchReports && typeof onChangeBranchId === 'function';
 
-  // Report Filters: Today by time, This Week, This Month, Search by Date
-  const [period, setPeriod] = useSessionState<PeriodFilter>('ana_period', 'today');
-  const [timePreset, setTimePreset] = useSessionState<TimePreset>('ana_time_preset', 'all');
-  const [startTime, setStartTime] = useSessionState<string>('ana_start_time', '00:00');
-  const [endTime, setEndTime] = useSessionState<string>('ana_end_time', '23:59');
-  const [fromDate, setFromDate] = useSessionState<string>('ana_from_date', todayKey);
-  const [toDate, setToDate] = useSessionState<string>('ana_to_date', todayKey);
-  const [searchQuery, setSearchQuery] = useSessionState<string>('ana_search', '');
-  const [includeClosedToday, setIncludeClosedToday] = useSessionState<boolean>('ana_include_closed', false);
+  // BI Navigation & Filter State
+  const [activeTab, setActiveTab] = useSessionState<ReportSubTab>('bi_active_tab', 'overview');
+  const [preset, setPreset] = useSessionState<ReportPeriodPreset>('bi_preset', 'this_month');
+  const [customStart, setCustomStart] = useSessionState<string>('bi_custom_start', todayKey);
+  const [customEnd, setCustomEnd] = useSessionState<string>('bi_custom_end', todayKey);
+  const [grouping, setGrouping] = useSessionState<SalesGrouping>('bi_grouping', 'daily');
+  const [filtersExpanded, setFiltersExpanded] = useSessionState<boolean>('bi_filters_open', false);
+  const [attendantUid, setAttendantUid] = useSessionState<string>('bi_attendant', 'all');
+  const [productId, setProductId] = useSessionState<string>('bi_product', 'all');
+  const [productQuery, setProductQuery] = useSessionState<string>('bi_product_query', '');
+  const [category, setCategory] = useSessionState<string>('bi_category', 'all');
+  const [supplierId, setSupplierId] = useSessionState<string>('bi_supplier', 'all');
+  const [paymentMethod, setPaymentMethod] = useSessionState<'all' | PaymentMethod>('bi_pay_method', 'all');
+  const [saleStatus, setSaleStatus] = useSessionState<'all' | SaleStatus>('bi_sale_status', 'all');
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string>(() =>
+    new Date().toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  );
+  const [refreshTick, setRefreshTick] = useState(0);
 
   // Add Expense Modal
   const [expenseModalOpen, setExpenseModalOpen] = useSessionState<boolean>('ana_exp_modal_open', false);
@@ -158,33 +288,136 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   );
   const [sendingEmail, setSendingEmail] = useState(false);
 
-  // Top 5 High Margin Products (difference between current batch cost and selling price)
+  const effectiveBranchId = useMemo(() => {
+    if (isPharmacistOrAdmin) return activeBranchId || 'all';
+    return resolveBranchId(staff.branchId || activeBranchId);
+  }, [isPharmacistOrAdmin, activeBranchId, staff.branchId]);
+
+  const activeBranchName = useMemo(() => {
+    if (effectiveBranchId === 'all') return 'All Branches (Consolidated)';
+    if (effectiveBranchId === MAIN_BRANCH_ID) return settings.branchName || 'Main Branch';
+    return branches.find((b) => b.id === effectiveBranchId)?.name || settings.branchName || 'Main Branch';
+  }, [effectiveBranchId, branches, settings.branchName]);
+
+  const operationalBranchId =
+    effectiveBranchId === 'all' ? resolveBranchId(staff.branchId) : effectiveBranchId;
+  const operationalBranchName =
+    branches.find((b) => b.id === operationalBranchId)?.name || settings.branchName || 'Main Branch';
+
+  const categoriesList = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) {
+      if (p.category) set.add(p.category);
+    }
+    return Array.from(set).sort();
+  }, [products]);
+
+  const activeEntityFilterCount = [
+    attendantUid !== 'all',
+    productId !== 'all',
+    productQuery.trim().length > 0,
+    category !== 'all',
+    supplierId !== 'all',
+    paymentMethod !== 'all',
+    saleStatus !== 'all',
+  ].filter(Boolean).length;
+
+  const filterState: ReportFilterState = useMemo(
+    () => ({
+      branchId: effectiveBranchId,
+      preset,
+      customStart,
+      customEnd,
+      attendantUid,
+      productId,
+      productQuery,
+      category,
+      supplierId,
+      paymentMethod,
+      saleStatus,
+      grouping: preset === 'today' || preset === 'yesterday' ? (grouping === 'daily' ? 'hourly' : grouping) : grouping,
+    }),
+    [
+      effectiveBranchId,
+      preset,
+      customStart,
+      customEnd,
+      attendantUid,
+      productId,
+      productQuery,
+      category,
+      supplierId,
+      paymentMethod,
+      saleStatus,
+      grouping,
+      refreshTick,
+    ]
+  );
+
+  const snapshot = useMemo(
+    () =>
+      computeReportsSnapshot({
+        sales,
+        products,
+        batches,
+        shifts,
+        expenses,
+        purchaseOrders,
+        supplierPayments,
+        adjustments,
+        suppliers,
+        patients,
+        prescriptions,
+        mpesaTransactions,
+        branches,
+        branchTransfers,
+        staffList,
+        settings,
+        filters: filterState,
+      }),
+    [
+      sales,
+      products,
+      batches,
+      shifts,
+      expenses,
+      purchaseOrders,
+      supplierPayments,
+      adjustments,
+      suppliers,
+      patients,
+      prescriptions,
+      mpesaTransactions,
+      branches,
+      branchTransfers,
+      staffList,
+      settings,
+      filterState,
+    ]
+  );
+
+  const expensesInPeriod = useMemo(() => {
+    const startKey = toLocalDateKey(snapshot.period.start);
+    const endKey = toLocalDateKey(snapshot.period.end);
+    return expenses.filter((e) => {
+      if (!matchesBranchFilter(e.branchId, effectiveBranchId)) return false;
+      return e.dateStr >= startKey && e.dateStr <= endKey;
+    });
+  }, [expenses, snapshot.period.start, snapshot.period.end, effectiveBranchId]);
+
+  const branchClosures = useMemo(() => {
+    return dailyClosures.filter((c) => matchesBranchFilter(c.branchId, effectiveBranchId));
+  }, [dailyClosures, effectiveBranchId]);
+
   const topHighMarginProducts = useMemo(
     () => computeHighMarginProducts(products, batches, 5),
     [products, batches]
   );
 
-  // Map batchId -> batch costPrice & productId -> Product
-  const batchCostMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const b of batches) {
-      map.set(b.id, b.costPrice);
-    }
-    return map;
-  }, [batches]);
-
-  const productMap = useMemo(() => {
-    const map = new Map<string, Product>();
-    for (const p of products) {
-      map.set(p.id, p);
-    }
-    return map;
-  }, [products]);
-
-  // Latest End-of-Day closure timestamp for today (allows instant reset to 0 for tomorrow/next session)
+  // Latest End-of-Day closure timestamp for today (for Active Day Counter & EOD modal)
   const latestTodayClosureMs = useMemo(() => {
     let maxMs = 0;
-    for (const c of dailyClosures) {
+    for (const c of branchClosures) {
       if (c.closedDate !== todayKey) continue;
       const dt = parseTimestamp(c.closedAt);
       if (dt && dt.getTime() > maxMs) {
@@ -192,59 +425,21 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       }
     }
     return maxMs;
-  }, [dailyClosures, todayKey]);
+  }, [branchClosures, todayKey]);
 
-  const applyTimePreset = (preset: TimePreset) => {
-    setTimePreset(preset);
-    if (preset === 'all') {
-      setStartTime('00:00');
-      setEndTime('23:59');
-    } else if (preset === 'morning') {
-      setStartTime('06:00');
-      setEndTime('11:59');
-    } else if (preset === 'afternoon') {
-      setStartTime('12:00');
-      setEndTime('16:59');
-    } else if (preset === 'evening') {
-      setStartTime('17:00');
-      setEndTime('23:59');
-    }
-  };
-
-  // Compute Sale financial breakdown using batch costPrice vs retail price
-  const computeSaleMetrics = (sale: Sale) => {
-    let cogs = 0;
-    let units = 0;
-    for (const item of sale.items) {
-      const batchCost = batchCostMap.get(item.batchId) ?? item.costPrice;
-      cogs += batchCost * item.qty;
-      units += item.qty;
-    }
-    const netExclVat = sale.grandTotal - sale.vatTotal;
-    const grossProfit = netExclVat - cogs;
-    return {
-      revenue: sale.grandTotal,
-      vat: sale.vatTotal,
-      exempt: sale.exemptTotal,
-      cogs: Number(cogs.toFixed(2)),
-      grossProfit: Number(grossProfit.toFixed(2)),
-      units,
-    };
-  };
-
-  // Today's active (post-EOD-reset) snapshot for the Daily Counter & End-of-Day summary
   const todayActiveMetrics = useMemo(() => {
     const todayActiveSales = sales.filter((s) => {
       if (s.status === 'refunded') return false;
+      if (!matchesBranchFilter(s.branchId, operationalBranchId)) return false;
       const dt = parseTimestamp(s.createdAt);
-      if (!dt) return false;
-      if (toLocalDateKey(dt) !== todayKey) return false;
+      if (!dt || toLocalDateKey(dt) !== todayKey) return false;
       if (latestTodayClosureMs > 0 && dt.getTime() <= latestTodayClosureMs) return false;
       return true;
     });
 
     const todayActiveExpenses = expenses.filter((e) => {
       if (e.dateStr !== todayKey) return false;
+      if (!matchesBranchFilter(e.branchId, operationalBranchId)) return false;
       if (latestTodayClosureMs > 0) {
         const dt = parseTimestamp(e.createdAt);
         if (dt && dt.getTime() <= latestTodayClosureMs) return false;
@@ -252,19 +447,29 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       return true;
     });
 
+    const batchCostMap = new Map<string, number>();
+    for (const b of batches) {
+      batchCostMap.set(b.id, Number(b.costPrice || 0));
+    }
+
     let revenue = 0;
     let cogs = 0;
     let vat = 0;
     let units = 0;
     for (const s of todayActiveSales) {
-      const m = computeSaleMetrics(s);
-      revenue += m.revenue;
-      cogs += m.cogs;
-      vat += m.vat;
-      units += m.units;
+      revenue += Number(s.grandTotal || 0);
+      vat += Number(s.vatTotal || 0);
+      for (const item of s.items) {
+        const unitCost =
+          Number(item.costPrice || 0) > 0
+            ? Number(item.costPrice)
+            : Number(batchCostMap.get(item.batchId) || 0);
+        cogs += unitCost * item.qty;
+        units += item.qty;
+      }
     }
-    const grossProfit = revenue - vat - cogs;
-    const expensesTotal = todayActiveExpenses.reduce((sum, e) => sum + e.amount, 0);
+    const grossProfit = revenue - cogs;
+    const expensesTotal = todayActiveExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
     const netProfit = grossProfit - expensesTotal;
 
     return {
@@ -278,452 +483,314 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       expensesTotal: Number(expensesTotal.toFixed(2)),
       netProfit: Number(netProfit.toFixed(2)),
     };
-  }, [sales, expenses, todayKey, latestTodayClosureMs, batchCostMap]);
+  }, [sales, expenses, batches, todayKey, latestTodayClosureMs, operationalBranchId]);
 
-  // Active Filter Label for UI & Excel CSV exports
-  const filterLabel = useMemo(() => {
-    if (period === 'today') {
-      return `Today (${todayKey}) · ${startTime}–${endTime}`;
+  const buildMasterExportPayload = (): ReportExportPayload => {
+    const filterParts: string[] = [];
+    if (attendantUid !== 'all') {
+      filterParts.push(`Staff: ${staffList.find((s) => s.uid === attendantUid)?.displayName || attendantUid}`);
     }
-    if (period === 'week') {
-      const mon = getWeekStartMonday(new Date());
-      const sun = new Date(mon);
-      sun.setDate(mon.getDate() + 6);
-      return `This Week (${toLocalDateKey(mon)} to ${toLocalDateKey(sun)})`;
-    }
-    if (period === 'month') {
-      const now = new Date();
-      return `This Month (${now.toLocaleString('en-KE', { month: 'long', year: 'numeric' })})`;
-    }
-    return fromDate === toDate ? `Date: ${fromDate}` : `Date Range: ${fromDate} to ${toDate}`;
-  }, [period, todayKey, startTime, endTime, fromDate, toDate]);
-
-  // Filtered Sales & Expenses according to period + time window + search
-  const { filteredSales, filteredExpenses } = useMemo(() => {
-    const now = new Date();
-    const weekStart = getWeekStartMonday(now);
-    const weekEnd = new Date(weekStart);
-    weekEnd.setDate(weekStart.getDate() + 6);
-    weekEnd.setHours(23, 59, 59, 999);
-
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-    const q = searchQuery.trim().toLowerCase();
-
-    const matchesDateFilter = (dt: Date | null, explicitDateStr?: string): boolean => {
-      if (period === 'today') {
-        if (!dt) return explicitDateStr === todayKey;
-        if (toLocalDateKey(dt) !== todayKey) return false;
-        if (!includeClosedToday && latestTodayClosureMs > 0 && dt.getTime() <= latestTodayClosureMs) {
-          return false;
-        }
-        const hhmm = toLocalTimeHHMM(dt);
-        if (startTime && hhmm < startTime) return false;
-        if (endTime && hhmm > endTime) return false;
-        return true;
-      }
-      if (period === 'week') {
-        if (dt) return dt >= weekStart && dt <= weekEnd;
-        if (explicitDateStr) {
-          return explicitDateStr >= toLocalDateKey(weekStart) && explicitDateStr <= toLocalDateKey(weekEnd);
-        }
-        return false;
-      }
-      if (period === 'month') {
-        if (dt) return dt >= monthStart && dt <= monthEnd;
-        if (explicitDateStr) {
-          return explicitDateStr >= toLocalDateKey(monthStart) && explicitDateStr <= toLocalDateKey(monthEnd);
-        }
-        return false;
-      }
-      // 'date' search
-      const key = dt ? toLocalDateKey(dt) : explicitDateStr || '';
-      if (!key) return false;
-      if (fromDate && key < fromDate) return false;
-      if (toDate && key > toDate) return false;
-      return true;
-    };
-
-    const nextSales = sales.filter((s) => {
-      const dt = parseTimestamp(s.createdAt);
-      if (!matchesDateFilter(dt)) return false;
-      if (!q) return true;
-      return (
-        s.receiptNumber.toLowerCase().includes(q) ||
-        s.cashierName.toLowerCase().includes(q) ||
-        (s.patientName || '').toLowerCase().includes(q) ||
-        s.items.some((it) => it.name.toLowerCase().includes(q) || it.genericName.toLowerCase().includes(q))
-      );
-    });
-
-    const nextExpenses = expenses.filter((e) => {
-      const dt = parseTimestamp(e.createdAt);
-      if (period === 'today') {
-        if (e.dateStr !== todayKey) return false;
-        if (!includeClosedToday && latestTodayClosureMs > 0 && dt && dt.getTime() <= latestTodayClosureMs) {
-          return false;
-        }
-        if (dt) {
-          const hhmm = toLocalTimeHHMM(dt);
-          if (startTime && hhmm < startTime) return false;
-          if (endTime && hhmm > endTime) return false;
-        }
-      } else if (!matchesDateFilter(dt, e.dateStr)) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        e.title.toLowerCase().includes(q) ||
-        e.category.toLowerCase().includes(q) ||
-        e.recordedByName.toLowerCase().includes(q) ||
-        (e.notes || '').toLowerCase().includes(q)
-      );
-    });
-
-    return { filteredSales: nextSales, filteredExpenses: nextExpenses };
-  }, [
-    sales,
-    expenses,
-    period,
-    todayKey,
-    startTime,
-    endTime,
-    fromDate,
-    toDate,
-    searchQuery,
-    includeClosedToday,
-    latestTodayClosureMs,
-  ]);
-
-  // Period KPI Summary
-  const analytics = useMemo(() => {
-    const activeSales = filteredSales.filter((s) => s.status !== 'refunded');
-    let totalRevenue = 0;
-    let totalCost = 0;
-    let totalVat = 0;
-    let totalExempt = 0;
-    let totalUnits = 0;
-    const methodTotals = { cash: 0, mpesa: 0, card: 0, insurance: 0 };
-
-    for (const sale of activeSales) {
-      const m = computeSaleMetrics(sale);
-      totalRevenue += m.revenue;
-      totalCost += m.cogs;
-      totalVat += m.vat;
-      totalExempt += m.exempt;
-      totalUnits += m.units;
-
-      for (const p of sale.payments) {
-        methodTotals[p.method] += p.amount;
-      }
-    }
-
-    const grossProfit = Number((totalRevenue - totalVat - totalCost).toFixed(2));
-    const totalExpenses = Number(filteredExpenses.reduce((s, e) => s + e.amount, 0).toFixed(2));
-    const netProfit = Number((grossProfit - totalExpenses).toFixed(2));
-    const marginPct = totalRevenue > 0 ? (grossProfit / totalRevenue) * 100 : 0;
-
-    let inventoryValuationCost = 0;
-    let inventoryValuationRetail = 0;
-    let expiringCapitalRisk = 0;
-    for (const b of batches) {
-      if (b.qtyRemaining <= 0) continue;
-      const val = b.qtyRemaining * b.costPrice;
-      const tier = getExpiryTier(b.expiryDate, settings.expiryAlertDays);
-      if (tier !== 'expired' && b.status === 'active') {
-        inventoryValuationCost += val;
-        inventoryValuationRetail += b.qtyRemaining * b.sellingPrice;
-      }
-      if (tier === 'warning' || tier === 'critical' || tier === 'expired') {
-        expiringCapitalRisk += val;
-      }
-    }
-
-    const fastMovers = computeFastMovingStock(activeSales, products, batches);
-
-    const expenseByCat = new Map<string, number>();
-    for (const cat of EXPENSE_CATEGORIES) {
-      expenseByCat.set(cat.label, 0);
-    }
-    for (const exp of filteredExpenses) {
-      const label = EXPENSE_CATEGORIES.find((c) => c.value === exp.category)?.label || exp.category;
-      expenseByCat.set(label, Number(((expenseByCat.get(label) || 0) + exp.amount).toFixed(2)));
-    }
+    if (category !== 'all') filterParts.push(`Category: ${category}`);
+    if (paymentMethod !== 'all') filterParts.push(`Payment: ${paymentMethod.toUpperCase()}`);
+    if (saleStatus !== 'all') filterParts.push(`Status: ${saleStatus}`);
 
     return {
-      salesCount: activeSales.length,
-      totalUnits,
-      totalRevenue: Number(totalRevenue.toFixed(2)),
-      totalCost: Number(totalCost.toFixed(2)),
-      grossProfit,
-      totalExpenses,
-      netProfit,
-      marginPct,
-      totalVat: Number(totalVat.toFixed(2)),
-      totalExempt: Number(totalExempt.toFixed(2)),
-      methodTotals,
-      inventoryValuationCost,
-      inventoryValuationRetail,
-      expiringCapitalRisk,
-      fastMovers,
-      totalCatalogSkus: products.length,
-      expenseChartData: Array.from(expenseByCat.entries())
-        .map(([category, amount]) => ({ category, amount }))
-        .filter((d) => d.amount > 0),
+      title: 'Business Intelligence & Financial Report',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      periodLabel: snapshot.period.label,
+      filterSummary: filterParts.length > 0 ? filterParts.join(' · ') : 'All Attendants & Categories',
+      generatedBy: staff.displayName,
+      filenameSlug: `bluecross-bi-report-${todayKey}`,
+      summaryRows: [
+        ['Total Revenue', formatKES(snapshot.financial.netSalesRevenue)],
+        ['Gross Profit', `${formatKES(snapshot.financial.grossProfit)} (${snapshot.financial.grossMarginPct}%)`],
+        ['Net Profit', `${formatKES(snapshot.financial.netProfit)} (${snapshot.financial.netMarginPct}%)`],
+        ['Cost of Goods Sold', formatKES(snapshot.financial.cogs)],
+        ['Operating Expenses', formatKES(snapshot.financial.expensesTotal)],
+        ['Total Transactions', String(snapshot.completedSales.length)],
+        ['Products Sold', String(snapshot.kpis.totalProductsSold.current)],
+        ['Avg Transaction Value', formatKES(snapshot.kpis.avgTransactionValue.current)],
+      ],
+      sections: [
+        {
+          sheetName: 'Sales Receipts',
+          headers: ['Receipt #', 'Date', 'Branch', 'Cashier', 'Customer', 'Total (KES)', 'COGS (KES)', 'Status'],
+          rows: snapshot.salesFiltered.slice(0, 150).map((s) => [
+            s.receiptNumber,
+            formatTimestamp(s.createdAt),
+            s.branchName || 'Main Branch',
+            s.cashierName,
+            s.patientName || 'Walk-in',
+            Number(s.grandTotal || 0),
+            Number(s.items.reduce((acc, i) => acc + Number(i.costPrice || 0) * i.qty, 0).toFixed(2)),
+            s.status.toUpperCase(),
+          ]),
+          totalsRow: [
+            'TOTAL',
+            '',
+            '',
+            '',
+            `${snapshot.completedSales.length} completed`,
+            snapshot.financial.netSalesRevenue,
+            snapshot.financial.cogs,
+            '',
+          ],
+        },
+        {
+          sheetName: 'Product Performance',
+          headers: ['Product', 'Generic', 'Units Sold', 'Revenue (KES)', 'COGS (KES)', 'Gross Profit (KES)', 'Margin %', 'Stock'],
+          rows: snapshot.productPerformance.all.slice(0, 100).map((r) => [
+            r.product.brandName,
+            r.product.genericName,
+            r.unitsSold,
+            r.revenue,
+            r.cogs,
+            r.grossProfit,
+            `${r.marginPct.toFixed(1)}%`,
+            r.sellableStock,
+          ]),
+        },
+        {
+          sheetName: 'Branch Summary',
+          headers: ['Branch', 'Txns', 'Revenue (KES)', 'Gross Profit', 'Expenses', 'Net Profit', 'Live Stock Cost'],
+          rows: snapshot.branchReport.rows.map((b) => [
+            b.branchName,
+            b.transactionsCount,
+            b.revenue,
+            b.grossProfit,
+            b.expenses,
+            b.netProfit,
+            b.inventoryCostValue,
+          ]),
+        },
+      ],
     };
-  }, [filteredSales, filteredExpenses, batches, products, settings.expiryAlertDays, batchCostMap]);
+  };
 
-  // RECHARTS #1: Weekly Profit vs. Sales Volume Line Chart (Last 8 Weeks, Batch Cost vs Retail Price)
-  const weeklyProfitVsVolumeData = useMemo(() => {
-    const now = new Date();
-    const currentMon = getWeekStartMonday(now);
-    const weeks: Array<{
-      weekKey: string;
-      weekLabel: string;
-      revenue: number;
-      batchCost: number;
-      profit: number;
-      salesVolume: number;
-      receipts: number;
-    }> = [];
-
-    const weekMap = new Map<string, (typeof weeks)[number]>();
-    for (let i = 7; i >= 0; i--) {
-      const start = new Date(currentMon);
-      start.setDate(currentMon.getDate() - i * 7);
-      const weekKey = toLocalDateKey(start);
-      const label = start.toLocaleDateString('en-KE', { day: '2-digit', month: 'short' });
-      const bucket = {
-        weekKey,
-        weekLabel: `Wk ${label}`,
-        revenue: 0,
-        batchCost: 0,
-        profit: 0,
-        salesVolume: 0,
-        receipts: 0,
-      };
-      weeks.push(bucket);
-      weekMap.set(weekKey, bucket);
+  const handleExportPdf = async () => {
+    if (!canAdvancedExports) {
+      onNotify('PDF & Excel report exports require the Professional Plan (KSh 1,500/month).', 'info');
+      onOpenBilling?.();
+      return;
     }
-
-    for (const s of sales) {
-      if (s.status === 'refunded') continue;
-      const dt = parseTimestamp(s.createdAt);
-      if (!dt) continue;
-      const monKey = toLocalDateKey(getWeekStartMonday(dt));
-      const bucket = weekMap.get(monKey);
-      if (!bucket) continue;
-      const m = computeSaleMetrics(s);
-      bucket.revenue = Number((bucket.revenue + m.revenue).toFixed(2));
-      bucket.batchCost = Number((bucket.batchCost + m.cogs).toFixed(2));
-      bucket.profit = Number((bucket.profit + m.grossProfit).toFixed(2));
-      bucket.salesVolume += m.units;
-      bucket.receipts += 1;
-    }
-
-    return weeks;
-  }, [sales, batchCostMap]);
-
-  // RECHARTS #2: Daily (or Hourly when 'today') Revenue, Expenses & Net Profit Breakdown
-  const dailyFinancialSeries = useMemo(() => {
-    if (period === 'today') {
-      const hourMap = new Map<
-        string,
-        { label: string; revenue: number; expenses: number; grossProfit: number; netProfit: number; salesCount: number }
-      >();
-      for (let h = 6; h <= 22; h++) {
-        const key = `${String(h).padStart(2, '0')}:00`;
-        hourMap.set(key, { label: key, revenue: 0, expenses: 0, grossProfit: 0, netProfit: 0, salesCount: 0 });
-      }
-      for (const s of filteredSales) {
-        if (s.status === 'refunded') continue;
-        const dt = parseTimestamp(s.createdAt);
-        if (!dt) continue;
-        const hKey = `${String(dt.getHours()).padStart(2, '0')}:00`;
-        const row = hourMap.get(hKey) || {
-          label: hKey,
-          revenue: 0,
-          expenses: 0,
-          grossProfit: 0,
-          netProfit: 0,
-          salesCount: 0,
-        };
-        const m = computeSaleMetrics(s);
-        row.revenue = Number((row.revenue + m.revenue).toFixed(2));
-        row.grossProfit = Number((row.grossProfit + m.grossProfit).toFixed(2));
-        row.netProfit = Number((row.grossProfit - row.expenses).toFixed(2));
-        row.salesCount += 1;
-        hourMap.set(hKey, row);
-      }
-      for (const exp of filteredExpenses) {
-        const dt = parseTimestamp(exp.createdAt);
-        const hKey = dt ? `${String(dt.getHours()).padStart(2, '0')}:00` : '12:00';
-        const row = hourMap.get(hKey);
-        if (row) {
-          row.expenses = Number((row.expenses + exp.amount).toFixed(2));
-          row.netProfit = Number((row.grossProfit - row.expenses).toFixed(2));
-        }
-      }
-      return Array.from(hourMap.values()).filter(
-        (r) => r.revenue > 0 || r.expenses > 0 || (r.label >= '08:00' && r.label <= '20:00')
-      );
-    }
-
-    // Multi-day breakdown
-    const dayMap = new Map<
-      string,
-      { label: string; revenue: number; cogs: number; expenses: number; grossProfit: number; netProfit: number; salesCount: number }
-    >();
-
-    for (const s of filteredSales) {
-      if (s.status === 'refunded') continue;
-      const dt = parseTimestamp(s.createdAt);
-      if (!dt) continue;
-      const dayKey = toLocalDateKey(dt);
-      const row = dayMap.get(dayKey) || {
-        label: dayKey,
-        revenue: 0,
-        cogs: 0,
-        expenses: 0,
-        grossProfit: 0,
-        netProfit: 0,
-        salesCount: 0,
-      };
-      const m = computeSaleMetrics(s);
-      row.revenue = Number((row.revenue + m.revenue).toFixed(2));
-      row.cogs = Number((row.cogs + m.cogs).toFixed(2));
-      row.grossProfit = Number((row.grossProfit + m.grossProfit).toFixed(2));
-      row.netProfit = Number((row.grossProfit - row.expenses).toFixed(2));
-      row.salesCount += 1;
-      dayMap.set(dayKey, row);
-    }
-
-    for (const exp of filteredExpenses) {
-      const dayKey = exp.dateStr;
-      const row = dayMap.get(dayKey) || {
-        label: dayKey,
-        revenue: 0,
-        cogs: 0,
-        expenses: 0,
-        grossProfit: 0,
-        netProfit: 0,
-        salesCount: 0,
-      };
-      row.expenses = Number((row.expenses + exp.amount).toFixed(2));
-      row.netProfit = Number((row.grossProfit - row.expenses).toFixed(2));
-      dayMap.set(dayKey, row);
-    }
-
-    return Array.from(dayMap.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [period, filteredSales, filteredExpenses, batchCostMap]);
-
-  // RECHARTS #3: Settlement Mix Chart Data
-  const settlementChartData = useMemo(
-    () => [
-      { method: 'Cash', amount: Number(analytics.methodTotals.cash.toFixed(2)) },
-      { method: 'M-Pesa', amount: Number(analytics.methodTotals.mpesa.toFixed(2)) },
-      { method: 'Card', amount: Number(analytics.methodTotals.card.toFixed(2)) },
-      { method: 'Insurance', amount: Number(analytics.methodTotals.insurance.toFixed(2)) },
-    ],
-    [analytics.methodTotals]
-  );
-
-  // RECHARTS #4: Current Month Daily Revenue Trend Line Chart (Day 1 to End of Current Month)
-  const { currentMonthLabel, currentMonthDailyRevenueData, currentMonthTotalRevenue } = useMemo(() => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const label = now.toLocaleString('en-KE', { month: 'long', year: 'numeric' });
-
-    const days: Array<{
-      dateKey: string;
-      dayLabel: string;
-      revenue: number;
-      grossProfit: number;
-      receipts: number;
-    }> = [];
-    const dayMap = new Map<string, (typeof days)[number]>();
-
-    for (let day = 1; day <= daysInMonth; day++) {
-      const dt = new Date(year, month, day);
-      const dateKey = toLocalDateKey(dt);
-      const row = {
-        dateKey,
-        dayLabel: String(day).padStart(2, '0'),
-        revenue: 0,
-        grossProfit: 0,
-        receipts: 0,
-      };
-      days.push(row);
-      dayMap.set(dateKey, row);
-    }
-
-    let monthTotal = 0;
-    for (const s of sales) {
-      if (s.status === 'refunded') continue;
-      const dt = parseTimestamp(s.createdAt);
-      if (!dt) continue;
-      if (dt.getFullYear() !== year || dt.getMonth() !== month) continue;
-      const key = toLocalDateKey(dt);
-      const row = dayMap.get(key);
-      if (!row) continue;
-      const m = computeSaleMetrics(s);
-      row.revenue = Number((row.revenue + m.revenue).toFixed(2));
-      row.grossProfit = Number((row.grossProfit + m.grossProfit).toFixed(2));
-      row.receipts += 1;
-      monthTotal += m.revenue;
-    }
-
-    return {
-      currentMonthLabel: label,
-      currentMonthDailyRevenueData: days,
-      currentMonthTotalRevenue: Number(monthTotal.toFixed(2)),
-    };
-  }, [sales, batchCostMap]);
-
-  // RECHARTS #5: Sales Revenue & Units by Stock Category (Medicine, Medical Tools, etc.)
-  const categorySalesData = useMemo(() => {
-    const map = new Map<string, { category: string; units: number; revenue: number; cogs: number; profit: number }>();
-    for (const grp of STOCK_CATEGORY_GROUPS) {
-      map.set(grp, { category: grp, units: 0, revenue: 0, cogs: 0, profit: 0 });
-    }
-
-    let totalRev = 0;
-    for (const s of filteredSales) {
-      if (s.status === 'refunded') continue;
-      for (const item of s.items) {
-        const prod = productMap.get(item.productId);
-        const grp = getStockCategoryGroup(prod?.category, prod?.dosageForm);
-        const entry = map.get(grp) || { category: grp, units: 0, revenue: 0, cogs: 0, profit: 0 };
-        const batchCost = batchCostMap.get(item.batchId) ?? item.costPrice;
-        const itemCogs = batchCost * item.qty;
-        const itemProfit = item.lineTotal - item.vatAmount - itemCogs;
-        entry.units += item.qty;
-        entry.revenue = Number((entry.revenue + item.lineTotal).toFixed(2));
-        entry.cogs = Number((entry.cogs + itemCogs).toFixed(2));
-        entry.profit = Number((entry.profit + itemProfit).toFixed(2));
-        totalRev += item.lineTotal;
-        map.set(grp, entry);
+    try {
+      await authorizeReportExportApi('pdf');
+    } catch (err) {
+      if (!isOffline) {
+        onNotify(err instanceof Error ? err.message : 'PDF export requires Professional Plan.', 'error');
+        onOpenBilling?.();
+        return;
       }
     }
+    exportReportToPdf(buildMasterExportPayload());
+    void logAuditEvent({
+      action: 'export_pdf_report',
+      category: 'reports',
+      summary: `Exported PDF BI Report (${snapshot.period.label}) for ${activeBranchName}`,
+      staff,
+      branchId: operationalBranchId,
+    });
+    onNotify('PDF report downloaded.', 'success');
+  };
 
-    return Array.from(map.values())
-      .map((row) => ({
-        ...row,
-        sharePct: totalRev > 0 ? Number(((row.revenue / totalRev) * 100).toFixed(1)) : 0,
-      }))
-      .sort((a, b) => b.revenue - a.revenue);
-  }, [filteredSales, productMap, batchCostMap]);
+  const handleExportExcel = async () => {
+    if (!canAdvancedExports) {
+      onNotify('PDF & Excel report exports require the Professional Plan (KSh 1,500/month).', 'info');
+      onOpenBilling?.();
+      return;
+    }
+    try {
+      await authorizeReportExportApi('excel');
+    } catch (err) {
+      if (!isOffline) {
+        onNotify(err instanceof Error ? err.message : 'Excel export requires Professional Plan.', 'error');
+        onOpenBilling?.();
+        return;
+      }
+    }
+    exportReportToExcelXml(buildMasterExportPayload());
+    void logAuditEvent({
+      action: 'export_excel_report',
+      category: 'reports',
+      summary: `Exported Excel (.xls) BI Report (${snapshot.period.label}) for ${activeBranchName}`,
+      staff,
+      branchId: operationalBranchId,
+    });
+    onNotify('Excel (.xls) multi-sheet report downloaded.', 'success');
+  };
+
+  const exportSalesCsv = () => {
+    downloadExcelCsv({
+      filename: `bluecross-sales-${todayKey}.csv`,
+      reportTitle: 'SALES & BATCH COSTING LEDGER',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      filterLabel: snapshot.period.label,
+      summaryRows: [
+        ['Completed Receipts', snapshot.completedSales.length],
+        ['Net Sales Revenue (KES)', snapshot.financial.netSalesRevenue.toFixed(2)],
+        ['Total Batch COGS (KES)', snapshot.financial.cogs.toFixed(2)],
+        ['Gross Profit (KES)', snapshot.financial.grossProfit.toFixed(2)],
+      ],
+      headers: [
+        'Receipt #',
+        'Date & Time',
+        'Branch',
+        'Cashier',
+        'Customer',
+        'Units',
+        'Discount (KES)',
+        'Grand Total (KES)',
+        'Batch COGS (KES)',
+        'Status',
+      ],
+      rows: snapshot.salesFiltered.map((s) => {
+        const units = s.items.reduce((acc, i) => acc + i.qty, 0);
+        const cogs = s.items.reduce((acc, i) => acc + Number(i.costPrice || 0) * i.qty, 0);
+        return [
+          s.receiptNumber,
+          formatTimestamp(s.createdAt),
+          s.branchName || 'Main Branch',
+          s.cashierName,
+          s.patientName || 'Walk-in',
+          units,
+          s.discountTotal.toFixed(2),
+          s.grandTotal.toFixed(2),
+          cogs.toFixed(2),
+          s.status.toUpperCase(),
+        ];
+      }),
+    });
+  };
+
+  const exportProfitCsv = () => {
+    downloadExcelCsv({
+      filename: `bluecross-profit-loss-${todayKey}.csv`,
+      reportTitle: 'PROFIT & LOSS INCOME STATEMENT',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      filterLabel: snapshot.period.label,
+      summaryRows: [
+        ['Net Sales Revenue (KES)', snapshot.financial.netSalesRevenue.toFixed(2)],
+        ['Batch COGS (KES)', snapshot.financial.cogs.toFixed(2)],
+        ['Gross Profit (KES)', snapshot.financial.grossProfit.toFixed(2)],
+        ['Operating Expenses (KES)', snapshot.financial.expensesTotal.toFixed(2)],
+        ['Net Operating Profit (KES)', snapshot.financial.netProfit.toFixed(2)],
+      ],
+      headers: ['Period Bucket', 'Transactions', 'Units Sold', 'Revenue (KES)', 'COGS (KES)', 'Gross Profit (KES)'],
+      rows: snapshot.salesTimeSeries.map((r) => [
+        r.label,
+        r.transactions,
+        r.units,
+        r.revenue.toFixed(2),
+        r.cogs.toFixed(2),
+        r.grossProfit.toFixed(2),
+      ]),
+    });
+  };
+
+  const exportExpensesCsv = () => {
+    downloadExcelCsv({
+      filename: `bluecross-expenses-${todayKey}.csv`,
+      reportTitle: 'OPERATING EXPENSES LEDGER',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      filterLabel: snapshot.period.label,
+      summaryRows: [
+        ['Entries', expensesInPeriod.length],
+        ['Total Expenses (KES)', snapshot.financial.expensesTotal.toFixed(2)],
+      ],
+      headers: ['Date', 'Branch', 'Title', 'Category', 'Method', 'Amount (KES)', 'Recorded By'],
+      rows: expensesInPeriod.map((e) => [
+        e.dateStr,
+        e.branchName || 'Main Branch',
+        e.title,
+        e.category,
+        e.paymentMethod.toUpperCase(),
+        e.amount.toFixed(2),
+        e.recordedByName,
+      ]),
+    });
+  };
+
+  const exportClosuresCsv = () => {
+    downloadExcelCsv({
+      filename: `bluecross-eod-closures-${todayKey}.csv`,
+      reportTitle: 'END-OF-DAY CLOSURES LEDGER',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      filterLabel: 'All Recorded EOD Closures',
+      headers: ['Date', 'Branch', 'Closed By', 'Receipts', 'Revenue (KES)', 'COGS (KES)', 'Expenses (KES)', 'Net Profit (KES)'],
+      rows: branchClosures.map((c) => [
+        c.closedDate,
+        c.branchName || 'Main Branch',
+        c.closedByName,
+        c.salesCount,
+        c.revenue.toFixed(2),
+        c.cogs.toFixed(2),
+        c.expensesTotal.toFixed(2),
+        c.netProfit.toFixed(2),
+      ]),
+    });
+  };
+
+  const exportProductsCsv = () => {
+    downloadExcelCsv({
+      filename: `bluecross-product-performance-${todayKey}.csv`,
+      reportTitle: 'PRODUCT PERFORMANCE & MARGIN ANALYSIS',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      filterLabel: snapshot.period.label,
+      headers: ['SKU', 'Brand Name', 'Generic Name', 'Units Sold', 'Revenue (KES)', 'COGS (KES)', 'Gross Profit (KES)', 'Margin %', 'Stock'],
+      rows: snapshot.productPerformance.all.map((r) => [
+        r.product.sku,
+        r.product.brandName,
+        r.product.genericName,
+        r.unitsSold,
+        r.revenue.toFixed(2),
+        r.cogs.toFixed(2),
+        r.grossProfit.toFixed(2),
+        `${r.marginPct.toFixed(1)}%`,
+        r.sellableStock,
+      ]),
+    });
+  };
+
+  const exportInventoryCsv = () => {
+    const branchBatches = batches.filter((b) => matchesBranchFilter(b.branchId, effectiveBranchId));
+    downloadExcelCsv({
+      filename: `bluecross-inventory-valuation-${todayKey}.csv`,
+      reportTitle: 'BATCH INVENTORY VALUATION & EXPIRY REPORT',
+      pharmacyName: settings.pharmacyName,
+      branchName: activeBranchName,
+      filterLabel: 'Live Stock Snapshot',
+      summaryRows: [
+        ['Sellable Units', snapshot.inventoryReport.sellableUnits],
+        ['Stock Cost Valuation (KES)', snapshot.inventoryReport.costValuation.toFixed(2)],
+        ['Stock Retail Valuation (KES)', snapshot.inventoryReport.retailValuation.toFixed(2)],
+      ],
+      headers: ['SKU', 'Brand Name', 'Batch #', 'Expiry Date', 'Days Left', 'Qty', 'Cost (KES)', 'Retail (KES)', 'Status'],
+      rows: branchBatches.map((b) => {
+        const prod = products.find((p) => p.id === b.productId);
+        return [
+          prod?.sku || '',
+          prod?.brandName || b.productId,
+          b.batchNumber,
+          b.expiryDate,
+          daysUntilExpiry(b.expiryDate),
+          b.qtyRemaining,
+          b.costPrice.toFixed(2),
+          b.sellingPrice.toFixed(2),
+          getExpiryTier(b.expiryDate, settings.expiryAlertDays).toUpperCase(),
+        ];
+      }),
+    });
+  };
 
   // Add Daily Expense
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isOffline) {
-      onNotify('Logging expenses is disabled while offline.', 'info');
-      return;
-    }
     const amt = Number(expAmount);
     if (!expTitle.trim() || !Number.isFinite(amt) || amt <= 0) {
       onNotify('Enter a valid expense description and amount.', 'error');
@@ -732,27 +799,80 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     setSavingExpense(true);
     const expenseId = generateDocId('exp');
     const now = serverTimestamp();
+    const cleanTitle = sanitizeString(expTitle, 120);
+    const cleanDateStr = BLUEPRINT_LIMITS.expiryPattern.test(expDate) ? expDate : todayKey;
+    const cleanNotes = sanitizeString(expNotes, BLUEPRINT_LIMITS.adjNotesMax);
+    const cleanRecordedBy = sanitizeString(staff.displayName, BLUEPRINT_LIMITS.displayNameMax);
+    const roundedAmt = Number(amt.toFixed(2));
 
-    try {
-      await setDoc(doc(db, 'expenses', expenseId), {
-        title: sanitizeString(expTitle, 120),
+    const queueExpenseOffline = () => {
+      if (!onQueueOfflineOp) {
+        onNotify('Offline expense queueing is unavailable right now.', 'error');
+        return;
+      }
+      onQueueOfflineOp({
+        id: generateDocId('qop'),
+        type: 'expense_create',
+        createdAtIso: new Date().toISOString(),
+        expenseId,
+        title: cleanTitle,
         category: expCategory,
-        amount: Number(amt.toFixed(2)),
+        amount: roundedAmt,
         paymentMethod: expMethod,
-        dateStr: BLUEPRINT_LIMITS.expiryPattern.test(expDate) ? expDate : todayKey,
-        notes: sanitizeString(expNotes, BLUEPRINT_LIMITS.adjNotesMax),
+        dateStr: cleanDateStr,
+        notes: cleanNotes,
+        branchId: operationalBranchId,
+        branchName: operationalBranchName,
         recordedByUid: staff.uid,
-        recordedByName: sanitizeString(staff.displayName, BLUEPRINT_LIMITS.displayNameMax),
-        createdAt: now,
-        updatedAt: now,
+        recordedByName: cleanRecordedBy,
       });
       setExpenseModalOpen(false);
       setExpTitle('');
       setExpAmount('');
       setExpNotes('');
-      onNotify(`Expense logged: ${expTitle.trim()} (${formatKES(amt)}).`, 'success');
+      onNotify(`Offline Mode: Expense "${cleanTitle}" (${formatKES(roundedAmt)}) queued for sync.`, 'info');
+    };
+
+    if (isOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queueExpenseOffline();
+      setSavingExpense(false);
+      return;
+    }
+
+    try {
+      await setDoc(scopedDoc(db, 'expenses', expenseId), {
+        title: cleanTitle,
+        category: expCategory,
+        amount: roundedAmt,
+        paymentMethod: expMethod,
+        dateStr: cleanDateStr,
+        notes: cleanNotes,
+        branchId: operationalBranchId,
+        branchName: operationalBranchName,
+        recordedByUid: staff.uid,
+        recordedByName: cleanRecordedBy,
+        createdAt: now,
+        updatedAt: now,
+      });
+      void logAuditEvent({
+        action: 'create_expense',
+        category: 'reports',
+        summary: `Logged expense "${cleanTitle}" (${formatKES(roundedAmt)}) at ${operationalBranchName}`,
+        entityId: expenseId,
+        staff,
+        branchId: operationalBranchId,
+      });
+      setExpenseModalOpen(false);
+      setExpTitle('');
+      setExpAmount('');
+      setExpNotes('');
+      onNotify(`Expense logged: ${cleanTitle} (${formatKES(roundedAmt)}).`, 'success');
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `expenses/${expenseId}`);
+      if (isNetworkOrOfflineError(error)) {
+        queueExpenseOffline();
+      } else {
+        handleFirestoreError(error, OperationType.CREATE, `expenses/${expenseId}`);
+      }
     } finally {
       setSavingExpense(false);
     }
@@ -761,7 +881,15 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const handleDeleteExpense = async (exp: Expense) => {
     if (staff.role !== 'admin' || isOffline) return;
     try {
-      await deleteDoc(doc(db, 'expenses', exp.id));
+      await deleteDoc(scopedDoc(db, 'expenses', exp.id));
+      void logAuditEvent({
+        action: 'delete_expense',
+        category: 'reports',
+        summary: `Deleted expense "${exp.title}" (${formatKES(exp.amount)})`,
+        entityId: exp.id,
+        staff,
+        branchId: exp.branchId || operationalBranchId,
+      });
       onNotify(`Removed expense "${exp.title}".`, 'info');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `expenses/${exp.id}`);
@@ -785,7 +913,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   }) => {
     const emailPayload = buildReportEmailPayload({
       pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
+      branchName: activeBranchName,
       periodLabel: params.periodLabel,
       dateSlug: params.dateSlug,
       salesCount: params.salesCount,
@@ -810,7 +938,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         subject: emailPayload.subject,
         text: emailPayload.text,
         brandName: settings.pharmacyName,
-        brandSubtitle: settings.branchName,
+        brandSubtitle: activeBranchName,
         logoUrl: sanitizeProductPhotoUrl(settings.logoUrl),
         attachment: emailPayload.attachment,
       }),
@@ -839,21 +967,28 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     try {
       const result = await dispatchFinancialReportEmail({
         to: targetEmail,
-        periodLabel: filterLabel,
+        periodLabel: snapshot.period.label,
         dateSlug: todayKey,
-        salesCount: analytics.salesCount,
-        unitsSold: analytics.totalUnits,
-        revenue: analytics.totalRevenue,
-        cogs: analytics.totalCost,
-        vat: analytics.totalVat,
-        grossProfit: analytics.grossProfit,
-        expensesTotal: analytics.totalExpenses,
-        expensesCount: filteredExpenses.length,
-        netProfit: analytics.netProfit,
+        salesCount: snapshot.completedSales.length,
+        unitsSold: snapshot.kpis.totalProductsSold.current,
+        revenue: snapshot.financial.netSalesRevenue,
+        cogs: snapshot.financial.cogs,
+        vat: snapshot.financial.vatCollected,
+        grossProfit: snapshot.financial.grossProfit,
+        expensesTotal: snapshot.financial.expensesTotal,
+        expensesCount: snapshot.financial.expensesCount,
+        netProfit: snapshot.financial.netProfit,
       });
 
       if (result.sent) {
         setEmailModalOpen(false);
+        void logAuditEvent({
+          action: 'email_report',
+          category: 'reports',
+          summary: `Emailed BI Financial Report (${snapshot.period.label}) to ${targetEmail}`,
+          staff,
+          branchId: operationalBranchId,
+        });
         onNotify(`Financial report & CSV emailed to ${targetEmail}.`, 'success');
       } else if (result.configured === false) {
         onNotify('Email server secrets not configured. Opening Mail App draft instead.', 'info');
@@ -870,9 +1005,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     }
   };
 
-  // End the Day & Reset Daily Counters to 0 for Tomorrow
   const handleConfirmEndOfDay = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (staff.role !== 'admin') {
+      onNotify('Only the Business Owner can end the day.', 'error');
+      return;
+    }
     if (isOffline) {
       onNotify('End of Day close requires an active Firestore connection.', 'info');
       return;
@@ -884,6 +1022,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     try {
       const payload = {
         closedDate: todayKey,
+        branchId: operationalBranchId,
+        branchName: operationalBranchName,
         revenue: Math.max(0, snapshotSummary.revenue),
         cogs: Math.max(0, snapshotSummary.cogs),
         grossProfit: snapshotSummary.grossProfit,
@@ -896,7 +1036,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         closedByName: sanitizeString(staff.displayName || 'Staff', BLUEPRINT_LIMITS.displayNameMax),
         closedAt: serverTimestamp(),
       };
-      await addDoc(collection(db, 'dailyClosures'), payload);
+      const closureRef = await addDoc(scopedCollection(db, 'dailyClosures'), payload);
+
+      void logAuditEvent({
+        action: 'end_of_day_close',
+        category: 'reports',
+        summary: `Closed EOD (${todayKey}) for ${operationalBranchName}: Net ${formatKES(snapshotSummary.netProfit)}`,
+        entityId: closureRef.id,
+        staff,
+        branchId: operationalBranchId,
+      });
 
       let autoEmailNote = '';
       const cadence = settings.autoReportCadence || 'on_eod_close';
@@ -932,10 +1081,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
       setEodModalOpen(false);
       setEodNotes('');
-      setPeriod('today');
-      setIncludeClosedToday(false);
       onNotify(
-        `Day closed and daily counters reset to KSh 0.00 for tomorrow.${autoEmailNote}`,
+        `Day closed for ${operationalBranchName} and daily counters reset to KSh 0.00.${autoEmailNote}`,
         'success'
       );
     } catch (error) {
@@ -945,436 +1092,100 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     }
   };
 
-  // --- EXCEL-STRUCTURED CSV EXPORTS ---
-
-  const exportProfitLossCsv = () => {
-    const byDate = new Map<
-      string,
-      { receipts: number; units: number; revenue: number; vat: number; cogs: number; grossProfit: number; expenses: number }
-    >();
-
-    for (const s of filteredSales) {
-      if (s.status === 'refunded') continue;
-      const dt = parseTimestamp(s.createdAt);
-      const dateKey = dt ? toLocalDateKey(dt) : todayKey;
-      const m = computeSaleMetrics(s);
-      const curr = byDate.get(dateKey) || {
-        receipts: 0,
-        units: 0,
-        revenue: 0,
-        vat: 0,
-        cogs: 0,
-        grossProfit: 0,
-        expenses: 0,
-      };
-      curr.receipts += 1;
-      curr.units += m.units;
-      curr.revenue += m.revenue;
-      curr.vat += m.vat;
-      curr.cogs += m.cogs;
-      curr.grossProfit += m.grossProfit;
-      byDate.set(dateKey, curr);
-    }
-
-    for (const exp of filteredExpenses) {
-      const curr = byDate.get(exp.dateStr) || {
-        receipts: 0,
-        units: 0,
-        revenue: 0,
-        vat: 0,
-        cogs: 0,
-        grossProfit: 0,
-        expenses: 0,
-      };
-      curr.expenses += exp.amount;
-      byDate.set(exp.dateStr, curr);
-    }
-
-    const sortedDates = Array.from(byDate.keys()).sort();
-    const rows = sortedDates.map((dKey) => {
-      const r = byDate.get(dKey)!;
-      const net = r.grossProfit - r.expenses;
-      const margin = r.revenue > 0 ? ((r.grossProfit / r.revenue) * 100).toFixed(1) : '0.0';
-      return [
-        dKey,
-        r.receipts,
-        r.units,
-        r.revenue.toFixed(2),
-        r.vat.toFixed(2),
-        r.cogs.toFixed(2),
-        r.grossProfit.toFixed(2),
-        `${margin}%`,
-        r.expenses.toFixed(2),
-        net.toFixed(2),
-      ];
-    });
-
-    downloadExcelCsv({
-      filename: `bluecross-profit-loss-${todayKey}.csv`,
-      reportTitle: 'DAILY PROFIT & LOSS STATEMENT',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel,
-      summaryRows: [
-        ['Total Completed Receipts', analytics.salesCount],
-        ['Total Units Sold', analytics.totalUnits],
-        ['Gross Sales Revenue (KES)', analytics.totalRevenue.toFixed(2)],
-        ['Batch Cost of Goods Sold (KES)', analytics.totalCost.toFixed(2)],
-        ['Estimated Gross Profit (KES)', analytics.grossProfit.toFixed(2)],
-        ['Operating Expenses (KES)', analytics.totalExpenses.toFixed(2)],
-        ['Net Profit After Expenses (KES)', analytics.netProfit.toFixed(2)],
-        ['Gross Margin %', `${analytics.marginPct.toFixed(1)}%`],
-      ],
-      headers: [
-        'Date',
-        'Receipts',
-        'Units Sold',
-        'Revenue (KES)',
-        'Included VAT (KES)',
-        'Batch COGS (KES)',
-        'Gross Profit (KES)',
-        'Margin %',
-        'Expenses (KES)',
-        'Net Profit (KES)',
-      ],
-      rows,
-      totalsRow: [
-        'TOTAL',
-        analytics.salesCount,
-        analytics.totalUnits,
-        analytics.totalRevenue.toFixed(2),
-        analytics.totalVat.toFixed(2),
-        analytics.totalCost.toFixed(2),
-        analytics.grossProfit.toFixed(2),
-        `${analytics.marginPct.toFixed(1)}%`,
-        analytics.totalExpenses.toFixed(2),
-        analytics.netProfit.toFixed(2),
-      ],
-    });
-  };
-
-  const exportSalesCsv = () => {
-    let sumSub = 0;
-    let sumDisc = 0;
-    let sumEx = 0;
-    let sumVat = 0;
-    let sumGrand = 0;
-    let sumCogs = 0;
-    let sumProfit = 0;
-
-    const rows = filteredSales.map((s) => {
-      const m = computeSaleMetrics(s);
-      if (s.status !== 'refunded') {
-        sumSub += s.subtotal;
-        sumDisc += s.discountTotal;
-        sumEx += s.exemptTotal;
-        sumVat += s.vatTotal;
-        sumGrand += s.grandTotal;
-        sumCogs += m.cogs;
-        sumProfit += m.grossProfit;
-      }
-      return [
-        s.receiptNumber,
-        formatTimestamp(s.createdAt),
-        s.cashierName,
-        s.patientName || 'Walk-in',
-        m.units,
-        s.subtotal.toFixed(2),
-        s.discountTotal.toFixed(2),
-        s.exemptTotal.toFixed(2),
-        s.vatTotal.toFixed(2),
-        s.grandTotal.toFixed(2),
-        m.cogs.toFixed(2),
-        m.grossProfit.toFixed(2),
-        s.payments.map((p) => `${p.method.toUpperCase()} ${p.amount.toFixed(2)}`).join(' | '),
-        s.status.toUpperCase(),
-      ];
-    });
-
-    downloadExcelCsv({
-      filename: `bluecross-sales-costing-${todayKey}.csv`,
-      reportTitle: 'SALES, VAT & BATCH COSTING LEDGER',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel,
-      summaryRows: [
-        ['Receipts Exported', filteredSales.length],
-        ['Net Sales Revenue (KES)', sumGrand.toFixed(2)],
-        ['Total Batch Cost (KES)', sumCogs.toFixed(2)],
-        ['Total Gross Profit (KES)', sumProfit.toFixed(2)],
-      ],
-      headers: [
-        'Receipt #',
-        'Date & Time',
-        'Cashier',
-        'Patient',
-        'Units',
-        'Subtotal (KES)',
-        'Discount (KES)',
-        'VAT Exempt (KES)',
-        'VAT (KES)',
-        'Grand Total (KES)',
-        'Batch Cost (KES)',
-        'Profit (KES)',
-        'Payment Splits',
-        'Status',
-      ],
-      rows,
-      totalsRow: [
-        'TOTAL',
-        '',
-        '',
-        '',
-        analytics.totalUnits,
-        sumSub.toFixed(2),
-        sumDisc.toFixed(2),
-        sumEx.toFixed(2),
-        sumVat.toFixed(2),
-        sumGrand.toFixed(2),
-        sumCogs.toFixed(2),
-        sumProfit.toFixed(2),
-        '',
-        '',
-      ],
-    });
-  };
-
-  const exportExpensesCsv = () => {
-    const totalAmt = filteredExpenses.reduce((s, e) => s + e.amount, 0);
-    downloadExcelCsv({
-      filename: `bluecross-expenses-${todayKey}.csv`,
-      reportTitle: 'OPERATING EXPENSES LEDGER',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel,
-      summaryRows: [
-        ['Expense Entries', filteredExpenses.length],
-        ['Total Operating Expenses (KES)', totalAmt.toFixed(2)],
-      ],
-      headers: ['Date', 'Title / Description', 'Category', 'Payment Method', 'Amount (KES)', 'Recorded By', 'Notes'],
-      rows: filteredExpenses.map((e) => [
-        e.dateStr,
-        e.title,
-        EXPENSE_CATEGORIES.find((c) => c.value === e.category)?.label || e.category,
-        e.paymentMethod.toUpperCase(),
-        e.amount.toFixed(2),
-        e.recordedByName,
-        e.notes || '',
-      ]),
-      totalsRow: ['TOTAL', '', '', '', totalAmt.toFixed(2), '', ''],
-    });
-  };
-
-  const exportInventoryExpiryCsv = () => {
-    let totalCostVal = 0;
-    let totalRetailVal = 0;
-    const rows = batches.map((b) => {
-      const prod = products.find((p) => p.id === b.productId);
-      const costVal = b.qtyRemaining * b.costPrice;
-      const retailVal = b.qtyRemaining * b.sellingPrice;
-      totalCostVal += costVal;
-      totalRetailVal += retailVal;
-      return [
-        prod?.sku || '',
-        prod?.brandName || b.productId,
-        prod?.genericName || '',
-        b.batchNumber,
-        b.expiryDate,
-        daysUntilExpiry(b.expiryDate),
-        b.qtyRemaining,
-        b.costPrice.toFixed(2),
-        b.sellingPrice.toFixed(2),
-        costVal.toFixed(2),
-        retailVal.toFixed(2),
-        (retailVal - costVal).toFixed(2),
-        getExpiryTier(b.expiryDate, settings.expiryAlertDays).toUpperCase(),
-      ];
-    });
-
-    downloadExcelCsv({
-      filename: `bluecross-inventory-valuation-${todayKey}.csv`,
-      reportTitle: 'BATCH INVENTORY VALUATION & EXPIRY REPORT',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel: 'Current Live Stock',
-      summaryRows: [
-        ['Total Batches', batches.length],
-        ['Total Stock Cost Value (KES)', totalCostVal.toFixed(2)],
-        ['Total Retail Value (KES)', totalRetailVal.toFixed(2)],
-        ['Projected Retail Margin (KES)', (totalRetailVal - totalCostVal).toFixed(2)],
-      ],
-      headers: [
-        'SKU',
-        'Brand Name',
-        'Generic Name',
-        'Batch #',
-        'Expiry Date',
-        'Days Left',
-        'Qty Remaining',
-        'Unit Cost (KES)',
-        'Retail Price (KES)',
-        'Cost Value (KES)',
-        'Retail Value (KES)',
-        'Potential Profit (KES)',
-        'Expiry Status',
-      ],
-      rows,
-      totalsRow: [
-        'TOTAL',
-        '',
-        '',
-        '',
-        '',
-        '',
-        batches.reduce((s, b) => s + b.qtyRemaining, 0),
-        '',
-        '',
-        totalCostVal.toFixed(2),
-        totalRetailVal.toFixed(2),
-        (totalRetailVal - totalCostVal).toFixed(2),
-        '',
-      ],
-    });
-  };
-
-  const exportFastMoversCsv = () => {
-    const totalRev = analytics.fastMovers.reduce((s, fm) => s + fm.revenueKes, 0);
-    const totalUnits = analytics.fastMovers.reduce((s, fm) => s + fm.unitsSold, 0);
-    downloadExcelCsv({
-      filename: `bluecross-fast-moving-stock-${todayKey}.csv`,
-      reportTitle: 'FAST-MOVING STOCK & REORDER ANALYSIS',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel,
-      summaryRows: [
-        ['Active Catalog SKUs', analytics.fastMovers.length],
-        ['Total Units Sold (Period)', totalUnits],
-        ['Revenue (KES)', totalRev.toFixed(2)],
-      ],
-      headers: [
-        'SKU',
-        'Brand Name',
-        'Generic Name',
-        'Units Sold',
-        'Revenue (KES)',
-        'Current Stock',
-        'Reorder Level',
-        'Next Expiry',
-        'Est. Days Cover',
-      ],
-      rows: analytics.fastMovers.map((fm) => [
-        fm.product.sku,
-        fm.product.brandName,
-        fm.product.genericName,
-        fm.unitsSold,
-        fm.revenueKes.toFixed(2),
-        fm.sellableStock,
-        fm.product.reorderLevel,
-        fm.nextExpiry || 'None',
-        fm.daysOfCover ?? 'N/A',
-      ]),
-      totalsRow: ['TOTAL', '', '', totalUnits, totalRev.toFixed(2), '', '', '', ''],
-    });
-  };
-
-  const exportClosuresAndShiftsCsv = () => {
-    downloadExcelCsv({
-      filename: `bluecross-eod-closures-${todayKey}.csv`,
-      reportTitle: 'END-OF-DAY CLOSURES & RESET AUDIT',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel: 'All Recorded EOD Closures',
-      summaryRows: [
-        ['Total Closures', dailyClosures.length],
-        ['Total Shift Records', shifts.length],
-      ],
-      headers: [
-        'Closed Date',
-        'Closed At',
-        'Closed By',
-        'Receipts',
-        'Revenue (KES)',
-        'Batch COGS (KES)',
-        'Gross Profit (KES)',
-        'Expenses (KES)',
-        'Net Profit (KES)',
-        'Notes',
-      ],
-      rows: dailyClosures.map((c) => [
-        c.closedDate,
-        formatTimestamp(c.closedAt),
-        c.closedByName,
-        c.salesCount,
-        c.revenue.toFixed(2),
-        c.cogs.toFixed(2),
-        c.grossProfit.toFixed(2),
-        c.expensesTotal.toFixed(2),
-        c.netProfit.toFixed(2),
-        c.notes || '',
-      ]),
-    });
-  };
-
-  const exportCategorySalesCsv = () => {
-    const totalRev = categorySalesData.reduce((s, r) => s + r.revenue, 0);
-    const totalUnits = categorySalesData.reduce((s, r) => s + r.units, 0);
-    const totalProfit = categorySalesData.reduce((s, r) => s + r.profit, 0);
-    downloadExcelCsv({
-      filename: `bluecross-category-sales-${todayKey}.csv`,
-      reportTitle: 'SALES BY STOCK CATEGORY (MEDICINE, TOOLS & CONSUMABLES)',
-      pharmacyName: settings.pharmacyName,
-      branchName: settings.branchName,
-      filterLabel,
-      summaryRows: [
-        ['Total Units Sold', totalUnits],
-        ['Total Category Revenue (KES)', totalRev.toFixed(2)],
-        ['Total Category Gross Profit (KES)', totalProfit.toFixed(2)],
-      ],
-      headers: ['Stock Category', 'Units Sold', 'Revenue (KES)', 'Share %', 'Batch COGS (KES)', 'Gross Profit (KES)'],
-      rows: categorySalesData.map((r) => [
-        r.category,
-        r.units,
-        r.revenue.toFixed(2),
-        `${r.sharePct.toFixed(1)}%`,
-        r.cogs.toFixed(2),
-        r.profit.toFixed(2),
-      ]),
-      totalsRow: [
-        'TOTAL',
-        totalUnits,
-        totalRev.toFixed(2),
-        '100.0%',
-        categorySalesData.reduce((s, r) => s + r.cogs, 0).toFixed(2),
-        totalProfit.toFixed(2),
-      ],
-    });
-  };
+  const reportTabs: Array<{
+    id: ReportSubTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    hidden?: boolean;
+  }> = [
+    { id: 'overview', label: 'Overview & Insights', icon: Sparkles },
+    { id: 'ai_advisor', label: canAiAdvisor ? 'AI Advisor' : 'AI Advisor · Pro', icon: Sparkles },
+    { id: 'sales', label: 'Sales Reports', icon: BarChart3 },
+    { id: 'profit', label: 'Profit & Financial', icon: TrendingUp },
+    { id: 'products', label: 'Product Performance', icon: Package },
+    { id: 'inventory', label: 'Inventory & Expiry', icon: Clock },
+    { id: 'purchases', label: 'Purchases & Suppliers', icon: Truck, hidden: !isFinanceOrManager },
+    { id: 'customers', label: 'Customers', icon: Users },
+    { id: 'staff', label: 'Staff & Shifts', icon: Wallet },
+    { id: 'payments', label: 'Payment Reconciliation', icon: CreditCard },
+    { id: 'branches', label: 'Multi-Branch', icon: Building2, hidden: !isFinanceOrManager },
+    {
+      id: 'sheets',
+      label: 'Google Sheets',
+      icon: FileSpreadsheet,
+      hidden: !canAccessGoogleSheets || !sheetsRealtime,
+    },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Top Daily Operations Strip: Today's Active Counters + Log Expense + End the Day */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
-              Active Day Counter · {todayKey}
+      {/* Reports Header + Branch + Date Selector + Export Suite */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#102A43] dark:text-white">
+                Reports &amp; Analytics
+              </h2>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#EFF6FF] dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[11px] font-bold text-[#1565C0] dark:text-blue-300">
+                <Building2 className="w-3 h-3" />
+                {activeBranchName}
+              </span>
             </div>
-            <h2 className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100 mt-0.5">
-              Daily Revenue, Expenses &amp; Net Profit
-            </h2>
-            {latestTodayClosureMs > 0 && (
-              <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5">
-                Day reset at{' '}
-                {new Date(latestTodayClosureMs).toLocaleTimeString('en-KE', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}{' '}
-                — active counters start at KSh 0.00 for tomorrow.
-              </p>
-            )}
+            <p className="text-xs text-[#64748B] dark:text-slate-400">
+              {snapshot.period.label} · Last updated {lastRefreshedAt} · All currency in Kenyan Shillings (KSh)
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {/* Export Suite & Quick Actions */}
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <button
+              type="button"
+              onClick={() => {
+                setRefreshTick((t) => t + 1);
+                setLastRefreshedAt(
+                  new Date().toLocaleTimeString('en-KE', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })
+                );
+                onNotify('Reports recalculated from live Firestore records.', 'info');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-[#E5EAF0] dark:border-slate-700 text-[#102A43] dark:text-slate-100 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+              title="Refresh live figures"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#1565C0]" />
+              Refresh
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportPdf()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#1565C0] hover:bg-[#104E96] text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Export PDF{!canAdvancedExports ? ' · Pro' : ''}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportExcel()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#16A36A] hover:bg-[#128758] text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel (.xls){!canAdvancedExports ? ' · Pro' : ''}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-[#E5EAF0] dark:border-slate-700 text-[#102A43] dark:text-slate-100 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#64748B]" />
+              Print
+            </button>
+
             <button
               type="button"
               disabled={isOffline}
@@ -1382,1091 +1193,490 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 setReportRecipient(settings.autoReportEmail || staff.email);
                 setEmailModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 border border-[#E5EAF0] dark:border-slate-700 text-[#102A43] dark:text-slate-100 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
             >
-              <Mail className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-              Email Report
-            </button>
-            <button
-              type="button"
-              disabled={isOffline}
-              onClick={() => setExpenseModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-              Log Expense
-            </button>
-            <button
-              type="button"
-              disabled={isOffline}
-              onClick={() => setEodModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              End the Day (Reset to 0)
+              <Mail className="w-3.5 h-3.5 text-[#1565C0]" />
+              Email
             </button>
           </div>
         </div>
 
-        {/* Today's 5-Column Daily Ledger Summary (Resets to 0 on End the Day) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
-            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Daily Sales</div>
-            <div className="font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-100 mt-1">
-              {todayActiveMetrics.salesCount}
+        {/* Controls Bar: Branch Selector, Date Range Presets, Custom Dates, Entity Filters Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E5EAF0] dark:border-slate-800 print:hidden">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {canSwitchBranch && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl text-xs">
+                <Building2 className="w-3.5 h-3.5 text-[#1565C0]" />
+                <select
+                  aria-label="Filter reports by branch"
+                  value={effectiveBranchId}
+                  onChange={(e) => onChangeBranchId?.(e.target.value)}
+                  className="bg-transparent text-xs font-semibold text-[#102A43] dark:text-slate-100 focus:outline-none cursor-pointer"
+                >
+                  <option value="all" className="dark:bg-slate-900">
+                    All Branches
+                  </option>
+                  {branches.map((br) => (
+                    <option key={br.id} value={br.id} className="dark:bg-slate-900">
+                      {br.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl text-xs">
+              <Calendar className="w-3.5 h-3.5 text-[#1565C0]" />
+              <select
+                aria-label="Select date range preset"
+                value={preset}
+                onChange={(e) => setPreset(e.target.value as ReportPeriodPreset)}
+                className="bg-transparent text-xs font-semibold text-[#102A43] dark:text-slate-100 focus:outline-none cursor-pointer"
+              >
+                {PERIOD_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id} className="dark:bg-slate-900">
+                    {p.label}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-              {todayActiveMetrics.units} units
+
+            {preset === 'custom' && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl font-mono-num text-[#102A43] dark:text-slate-100"
+                />
+                <span className="text-[#64748B]">to</span>
+                <input
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl font-mono-num text-[#102A43] dark:text-slate-100"
+                />
+              </div>
+            )}
+
+            {/* Direct Product Name Search */}
+            <div className="relative flex items-center min-w-[200px] sm:w-60">
+              <Search className="w-3.5 h-3.5 text-[#1565C0] dark:text-blue-400 absolute left-3 pointer-events-none" />
+              <input
+                type="text"
+                list="report-product-suggestions"
+                value={productQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setProductQuery(val);
+                  if (val.trim() && productId !== 'all') setProductId('all');
+                }}
+                placeholder="Search product name…"
+                aria-label="Search reports by product name"
+                className="w-full pl-8 pr-7 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-xl text-xs text-[#102A43] dark:text-slate-100 placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#1565C0]"
+              />
+              <datalist id="report-product-suggestions">
+                {products.map((p) => (
+                  <option key={p.id} value={p.brandName} />
+                ))}
+              </datalist>
+              {productQuery && (
+                <button
+                  type="button"
+                  onClick={() => setProductQuery('')}
+                  aria-label="Clear product search"
+                  className="absolute right-2 p-0.5 text-[#64748B] hover:text-[#102A43] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </div>
-          </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
-            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Daily Revenue</div>
-            <div className="font-mono-num text-lg sm:text-xl font-extrabold text-blue-700 dark:text-blue-400 mt-1">
-              {formatKES(todayActiveMetrics.revenue)}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-              COGS: {formatKES(todayActiveMetrics.cogs)}
-            </div>
-          </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
-            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Daily Gross Profit</div>
-            <div className="font-mono-num text-lg sm:text-xl font-extrabold text-emerald-700 dark:text-emerald-400 mt-1">
-              {formatKES(todayActiveMetrics.grossProfit)}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Batch cost vs retail</div>
-          </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
-            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Daily Expenses</div>
-            <div className="font-mono-num text-lg sm:text-xl font-extrabold text-amber-700 dark:text-amber-400 mt-1">
-              {formatKES(todayActiveMetrics.expensesTotal)}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {todayActiveMetrics.expensesCount} entries
-            </div>
-          </div>
-          <div className="col-span-2 sm:col-span-1 p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800">
-            <div className="text-[11px] font-bold text-blue-900 dark:text-blue-300">Daily Net Profit</div>
-            <div
-              className={`font-mono-num text-lg sm:text-xl font-extrabold mt-1 ${
-                todayActiveMetrics.netProfit >= 0
-                  ? 'text-blue-800 dark:text-blue-300'
-                  : 'text-red-600 dark:text-red-400'
+
+            <button
+              type="button"
+              onClick={() => setFiltersExpanded((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                filtersExpanded || activeEntityFilterCount > 0
+                  ? 'bg-[#EFF6FF] dark:bg-blue-950/60 border-blue-300 dark:border-blue-800 text-[#1565C0] dark:text-blue-300'
+                  : 'bg-[#F4F7FB] dark:bg-slate-800 border-[#E5EAF0] dark:border-slate-700 text-[#102A43] dark:text-slate-200'
               }`}
             >
-              {formatKES(todayActiveMetrics.netProfit)}
-            </div>
-            <div className="text-[11px] text-blue-700 dark:text-blue-400">Gross profit minus expenses</div>
+              <Filter className="w-3.5 h-3.5" />
+              Entity Filters
+              {activeEntityFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-[#1565C0] text-white text-[10px] font-mono-num">
+                  {activeEntityFilterCount}
+                </span>
+              )}
+            </button>
           </div>
-        </div>
-      </div>
 
-      {/* Report Filters Toolbar: Today by Time, This Week, This Month, Search by Date */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
-            {(
-              [
-                { id: 'today', label: 'Today (By Time)' },
-                { id: 'week', label: 'This Week' },
-                { id: 'month', label: 'This Month' },
-                { id: 'date', label: 'Search by Date' },
-              ] as const
-            ).map((tab) => (
+          {/* Active Today Operations Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="px-3 py-1.5 rounded-xl bg-[#F4F7FB] dark:bg-slate-950 border border-[#E5EAF0] dark:border-slate-800 text-xs flex items-center gap-2">
+              <span className="text-[#64748B] dark:text-slate-400">Today Active Net:</span>
+              <span className="font-mono-num font-bold text-[#102A43] dark:text-white">
+                {formatKES(todayActiveMetrics.netProfit)}
+              </span>
+            </div>
+            {staff.role !== 'accountant' && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setPeriod(tab.id)}
-                className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                  period === tab.id
-                    ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                onClick={() => setExpenseModalOpen(true)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-[#E5EAF0] dark:border-slate-700 text-[#102A43] dark:text-slate-100 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
               >
-                {tab.label}
+                <Plus className="w-3.5 h-3.5 text-[#1565C0]" />
+                Add Expense
               </button>
-            ))}
-          </div>
-
-          <div className="relative flex-1 min-w-[220px] max-w-xs">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search receipt, item, cashier, expense…"
-              className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            )}
+            {staff.role === 'admin' && (
+              <button
+                type="button"
+                disabled={isOffline}
+                onClick={() => setEodModalOpen(true)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#102A43] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                End the Day
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Sub-filters for Today by Time or Search by Date */}
-        {period === 'today' && (
-          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
-              <Clock className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-              Time Window:
-            </span>
-            <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  { id: 'all', label: 'All Day' },
-                  { id: 'morning', label: 'Morning (06–12)' },
-                  { id: 'afternoon', label: 'Afternoon (12–17)' },
-                  { id: 'evening', label: 'Evening (17–24)' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => applyTimePreset(p.id)}
-                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
-                    timePreset === p.id
-                      ? 'bg-blue-700 border-blue-700 text-white'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+        {/* Collapsible Entity Filters */}
+        {filtersExpanded && (
+          <div className="pt-3 border-t border-[#E5EAF0] dark:border-slate-800 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs print:hidden">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">
+                Attendant
+              </label>
+              <select
+                value={attendantUid}
+                onChange={(e) => setAttendantUid(e.target.value)}
+                className="w-full px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
+              >
+                <option value="all">All Staff</option>
+                {staffList.map((s) => (
+                  <option key={s.uid} value={s.uid}>
+                    {s.displayName}
+                  </option>
+                ))}
+              </select>
             </div>
-
-            <div className="flex items-center gap-1.5 ml-auto">
-              <input
-                type="time"
-                value={startTime}
-                onChange={(e) => {
-                  setTimePreset('custom');
-                  setStartTime(e.target.value);
-                }}
-                className="px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num text-xs"
-              />
-              <span className="text-slate-400">to</span>
-              <input
-                type="time"
-                value={endTime}
-                onChange={(e) => {
-                  setTimePreset('custom');
-                  setEndTime(e.target.value);
-                }}
-                className="px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num text-xs"
-              />
-              {latestTodayClosureMs > 0 && (
-                <label className="inline-flex items-center gap-1.5 ml-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeClosedToday}
-                    onChange={(e) => setIncludeClosedToday(e.target.checked)}
-                    className="rounded border-slate-300 text-blue-700"
-                  />
-                  Show Closed
+            <div>
+              <label className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">
+                Product
+              </label>
+              <select
+                value={productId}
+                onChange={(e) => setProductId(e.target.value)}
+                className="w-full px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
+              >
+                <option value="all">All Products</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.brandName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">
+                Category
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
+              >
+                <option value="all">All Categories</option>
+                {categoriesList.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">
+                Supplier
+              </label>
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                className="w-full px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
+              >
+                <option value="all">All Suppliers</option>
+                {suppliers.map((sup) => (
+                  <option key={sup.id} value={sup.id}>
+                    {sup.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">
+                Payment Method
+              </label>
+              <select
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as 'all' | PaymentMethod)}
+                className="w-full px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
+              >
+                <option value="all">All Tenders</option>
+                <option value="cash">Cash</option>
+                <option value="mpesa">M-Pesa</option>
+                <option value="card">Card / POS</option>
+                <option value="insurance">Insurance</option>
+                <option value="credit">Credit (Lipa Pole Pole)</option>
+              </select>
+            </div>
+            <div className="flex flex-col justify-between">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">
+                  Sale Status
                 </label>
+                <select
+                  value={saleStatus}
+                  onChange={(e) => setSaleStatus(e.target.value as 'all' | SaleStatus)}
+                  className="w-full px-2.5 py-1.5 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="completed">Completed</option>
+                  <option value="partially_returned">Partially Returned</option>
+                  <option value="refunded">Refunded</option>
+                </select>
+              </div>
+              {activeEntityFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttendantUid('all');
+                    setProductId('all');
+                    setProductQuery('');
+                    setCategory('all');
+                    setSupplierId('all');
+                    setPaymentMethod('all');
+                    setSaleStatus('all');
+                  }}
+                  className="mt-2 text-[11px] font-semibold text-[#E5484D] hover:underline text-left cursor-pointer"
+                >
+                  Clear All Filters
+                </button>
               )}
             </div>
           </div>
         )}
+      </div>
 
-        {period === 'date' && (
-          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
-              <Calendar className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
-              Search Date Range:
-            </span>
-            <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
-              From
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFromDate(val);
-                  if (toDate && val > toDate) setToDate(val);
-                }}
-                className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num text-slate-900 dark:text-slate-100"
-              />
-            </label>
-            <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
-              To
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num text-slate-900 dark:text-slate-100"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setFromDate(todayKey);
-                setToDate(todayKey);
-              }}
-              className="px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-            >
-              Jump to Today
-            </button>
-          </div>
-        )}
+      {/* 8 Period-over-Period KPI Summary Cards */}
+      <ReportsKpiGrid snapshot={snapshot} />
 
-        {/* Excel-Structured CSV Reports Download Bar */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
-            Excel CSV Reports:
-          </span>
-          <button
-            type="button"
-            onClick={exportProfitLossCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Profit &amp; Loss CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportSalesCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Sales &amp; Batch Costing CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportExpensesCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Expenses CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportInventoryExpiryCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Batch Valuation CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportFastMoversCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Fast Movers CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportClosuresAndShiftsCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            EOD Closures CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportCategorySalesCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Category Sales CSV
-          </button>
+      {/* BI Report Section Tabs */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl p-2 shadow-xs overflow-x-auto print:hidden">
+        <div className="flex items-center gap-1 min-w-max">
+          {reportTabs
+            .filter((t) => !t.hidden)
+            .map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#1565C0] text-white shadow-xs'
+                      : 'text-[#64748B] dark:text-slate-300 hover:bg-[#F4F7FB] dark:hover:bg-slate-800 hover:text-[#102A43] dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  {tab.label}
+                </button>
+              );
+            })}
         </div>
       </div>
 
-      {/* Filtered Period KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Filtered Revenue</div>
-          <div className="font-mono-num text-2xl font-bold text-blue-700 dark:text-blue-400 mt-1.5">
-            {formatKES(analytics.totalRevenue)}
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {analytics.salesCount} receipts · {analytics.totalUnits} units
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Gross Profit (Batch Cost vs Retail)
-          </div>
-          <div className="font-mono-num text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1.5">
-            {formatKES(analytics.grossProfit)}
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
-            {analytics.marginPct.toFixed(1)}% margin · COGS {formatKES(analytics.totalCost)}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Operating Expenses &amp; Net Profit
-          </div>
-          <div
-            className={`font-mono-num text-2xl font-bold mt-1.5 ${
-              analytics.netProfit >= 0
-                ? 'text-slate-900 dark:text-slate-100'
-                : 'text-red-600 dark:text-red-400'
-            }`}
-          >
-            {formatKES(analytics.netProfit)}
-          </div>
-          <div className="text-xs text-amber-700 dark:text-amber-400 mt-1 font-mono-num">
-            Expenses: {formatKES(analytics.totalExpenses)} ({filteredExpenses.length} entries)
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Stock Cost &amp; Expiry Exposure</div>
-          <div className="font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1.5">
-            {formatKES(analytics.inventoryValuationCost)}
-          </div>
-          <div
-            className={`text-xs font-semibold mt-1 ${
-              analytics.expiringCapitalRisk > 0 ? 'text-amber-600' : 'text-emerald-600'
-            }`}
-          >
-            At-Risk (&le;{settings.expiryAlertDays}d/Exp): {formatKES(analytics.expiringCapitalRisk)}
-          </div>
-        </div>
-      </div>
+      {/* Active Report Tab Content */}
+      {!isSubActive && onOpenBilling ? (
+        <PlanUpgradeGate mode="expired" onOpenBilling={onOpenBilling} />
+      ) : (
+      <>
+      {activeTab === 'overview' && (
+        <OverviewAndInsightsTab
+          snapshot={snapshot}
+          dailyRevenueGoal={settings.dailyRevenueGoal || 50000}
+          canViewBranches={isFinanceOrManager && canBranchReports}
+          canViewSmartInsights={canSmartInsights}
+          canUseAiAdvisor={canAiAdvisor}
+          onOpenBilling={onOpenBilling}
+          onOpenAiAdvisor={() => setActiveTab('ai_advisor')}
+          onSelectReportTab={setActiveTab}
+        />
+      )}
 
-      {/* Daily Sales Target Circular Progress & Top 5 High Margin Products */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Circular Progress Bar: Daily Sales Target */}
-        {(() => {
-          const dailyGoal = Math.max(1, Number(settings.dailyRevenueGoal) || 50000);
-          const achieved = todayActiveMetrics.revenue;
-          const rawPct = (achieved / dailyGoal) * 100;
-          const clampedPct = Math.min(100, Math.max(0, rawPct));
-          const remaining = Math.max(0, dailyGoal - achieved);
-          const radius = 54;
-          const circumference = 2 * Math.PI * radius;
-          const dashOffset = circumference - (clampedPct / 100) * circumference;
-          const reached = achieved >= dailyGoal;
+      {activeTab === 'ai_advisor' && (
+        <AiAdvisorPanel
+          tenantId={tenantKey}
+          settings={settings}
+          branchName={activeBranchName}
+          snapshot={snapshot}
+          patients={patients}
+          products={products}
+          batches={batches}
+          sales={sales}
+          adjustments={adjustments}
+          purchaseOrders={purchaseOrders}
+          canUseAiAdvisor={canAiAdvisor}
+          isOffline={isOffline}
+          canCreatePo={isPharmacistOrAdmin && canRestockSuggestions}
+          userRole={staff.role}
+          planName={canAiAdvisor ? 'Premium Plan' : 'Standard Plan'}
+          onOpenBilling={onOpenBilling}
+          onNavigateToView={onNavigateToView}
+          onCreatePurchaseOrderFromRestock={onCreatePurchaseOrderFromRestock}
+          onNotify={onNotify}
+        />
+      )}
 
-          return (
-            <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Daily Sales Target
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Active revenue progress toward configured daily goal
-                  </p>
-                </div>
-                {staff.role === 'admin' && onOpenSettings ? (
-                  <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 cursor-pointer whitespace-nowrap"
-                  >
-                    <Settings className="w-3 h-3" />
-                    Set Goal
-                  </button>
-                ) : (
-                  <Target className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0 mt-0.5" />
-                )}
-              </div>
+      {activeTab === 'sales' && (
+        <SalesReportTab
+          snapshot={snapshot}
+          grouping={filterState.grouping}
+          onChangeGrouping={setGrouping}
+          onExportSalesCsv={exportSalesCsv}
+        />
+      )}
 
-              <div className="flex flex-col sm:flex-row items-center gap-6 py-1">
-                <div className="relative w-36 h-36 shrink-0 flex items-center justify-center">
-                  <svg viewBox="0 0 132 132" className="w-full h-full -rotate-90" aria-label="Daily sales goal progress">
-                    <circle
-                      cx="66"
-                      cy="66"
-                      r={radius}
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="12"
-                      className="text-slate-100 dark:text-slate-800"
-                    />
-                    <circle
-                      cx="66"
-                      cy="66"
-                      r={radius}
-                      fill="none"
-                      stroke={reached ? '#059669' : '#1d4ed8'}
-                      strokeWidth="12"
-                      strokeLinecap="round"
-                      strokeDasharray={circumference}
-                      strokeDashoffset={dashOffset}
-                      className="transition-all duration-500 ease-out"
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                    <span
-                      className={`font-mono-num text-2xl font-bold ${
-                        reached ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-700 dark:text-blue-400'
-                      }`}
-                    >
-                      {Math.round(rawPct)}%
-                    </span>
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {reached ? 'Target Met' : 'of Target'}
-                    </span>
-                  </div>
-                </div>
+      {activeTab === 'profit' && (
+        !canProfitLoss && onOpenBilling ? (
+          <PlanUpgradeGate mode="upgrade" featureKey="profit_loss" onOpenBilling={onOpenBilling} />
+        ) : (
+        <ProfitAndFinancialTab
+          snapshot={snapshot}
+          expensesInPeriod={expensesInPeriod}
+          dailyClosures={branchClosures}
+          staffRole={staff.role}
+          isOffline={isOffline}
+          dailyRevenueGoal={settings.dailyRevenueGoal || 50000}
+          onInspectProduct={onInspectProduct}
+          onAddExpense={() => setExpenseModalOpen(true)}
+          onDeleteExpense={handleDeleteExpense}
+          onOpenEndOfDay={() => setEodModalOpen(true)}
+          onExportProfitCsv={exportProfitCsv}
+          onExportExpensesCsv={exportExpensesCsv}
+          onExportClosuresCsv={exportClosuresCsv}
+        />
+        )
+      )}
 
-                <div className="flex-1 w-full space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500 dark:text-slate-400">Achieved Today</span>
-                    <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
-                      {formatKES(achieved)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500 dark:text-slate-400">Daily Goal</span>
-                    <span className="font-mono-num font-semibold text-blue-700 dark:text-blue-400">
-                      {formatKES(dailyGoal)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between py-1.5">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {reached ? 'Surplus Above Goal' : 'Remaining to Goal'}
-                    </span>
-                    <span
-                      className={`font-mono-num font-bold ${
-                        reached ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
-                      }`}
-                    >
-                      {reached ? `+${formatKES(achieved - dailyGoal)}` : formatKES(remaining)}
-                    </span>
-                  </div>
-                </div>
-              </div>
+      {activeTab === 'products' && (
+        <ProductPerformanceTab
+          snapshot={snapshot}
+          salesFiltered={snapshot.salesFiltered}
+          batches={batches}
+          adjustments={adjustments}
+          branchTransfers={branchTransfers}
+          activeBranchId={effectiveBranchId}
+          onInspectProduct={onInspectProduct}
+          onExportProductsCsv={exportProductsCsv}
+        />
+      )}
 
-              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span>
-                  Auto Email Reports:{' '}
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    {settings.autoEmailReportsEnabled
-                      ? `On · ${settings.autoReportEmail || staff.email}`
-                      : 'Off'}
-                  </span>
-                </span>
-                {staff.role === 'admin' && onOpenSettings && (
-                  <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className="font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    Configure Auto-Email
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+      {activeTab === 'inventory' && (
+        <InventoryAndExpiryTab
+          snapshot={snapshot}
+          canCreatePo={isPharmacistOrAdmin && canRestockSuggestions}
+          onInspectProduct={onInspectProduct}
+          onCreatePurchaseOrderFromRestock={onCreatePurchaseOrderFromRestock}
+          onExportInventoryCsv={exportInventoryCsv}
+        />
+      )}
 
-        {/* Top 5 High-Margin Products Widget (Current Batch Cost vs Selling Price) */}
-        <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Top 5 High-Margin Products
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Ranked by profit per unit (current batch selling price minus batch cost)
-              </p>
-            </div>
-            <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
-          </div>
+      {activeTab === 'purchases' && isFinanceOrManager && (
+        !canAdvancedFinancial && onOpenBilling ? (
+          <PlanUpgradeGate mode="upgrade" featureKey="advanced_financial_reports" onOpenBilling={onOpenBilling} />
+        ) : (
+          <PurchasesAndSuppliersTab snapshot={snapshot} />
+        )
+      )}
 
-          {topHighMarginProducts.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 flex-1 flex items-center justify-center">
-              Stock active batches with cost and selling prices to view top high-margin products.
-            </div>
-          ) : (
-            <div className="overflow-x-auto flex-1">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="py-2.5 px-5">Product &amp; Current Batch</th>
-                    <th className="py-2.5 px-4 text-right">Batch Cost</th>
-                    <th className="py-2.5 px-4 text-right">Selling Price</th>
-                    <th className="py-2.5 px-5 text-right">Unit Margin</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {topHighMarginProducts.map((item, idx) => (
-                    <tr
-                      key={item.product.id}
-                      onClick={() => onInspectProduct?.(item.product)}
-                      className="hover:bg-blue-50/50 dark:hover:bg-blue-950/30 cursor-pointer transition-colors"
-                    >
-                      <td className="py-2.5 px-5">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">
-                          {idx + 1}. {item.product.brandName}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                          Batch {item.batchNumber} · {item.sellableStock} in stock
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono-num text-slate-600 dark:text-slate-300">
-                        {formatKES(item.costPrice)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono-num text-slate-900 dark:text-slate-100 font-medium">
-                        {formatKES(item.sellingPrice)}
-                      </td>
-                      <td className="py-2.5 px-5 text-right font-mono-num">
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          +{formatKES(item.unitMargin)}
-                        </span>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {item.marginPct.toFixed(1)}% margin
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
+      {activeTab === 'customers' && (
+        !canCustomerLoyalty && onOpenBilling ? (
+          <PlanUpgradeGate mode="upgrade" featureKey="customer_loyalty" onOpenBilling={onOpenBilling} />
+        ) : (
+          <CustomersReportTab snapshot={snapshot} />
+        )
+      )}
 
-      {/* Graphical Charts Row 1: Recharts Weekly Profit vs Sales Volume Line Chart + Daily Profit/Expense Chart */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Weekly Profit vs Sales Volume Line Chart */}
-        <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Weekly Profit vs. Sales Volume
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                8-week trend calculated from batch cost vs. retail selling price
-              </p>
-            </div>
-            <TrendingUp className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0 mt-1" />
-          </div>
+      {activeTab === 'staff' && (
+        !canStaffPerformance && onOpenBilling ? (
+          <PlanUpgradeGate mode="upgrade" featureKey="staff_performance" onOpenBilling={onOpenBilling} />
+        ) : (
+          <StaffAndShiftsReportTab snapshot={snapshot} />
+        )
+      )}
 
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={weeklyProfitVsVolumeData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.35} />
-                <XAxis
-                  dataKey="weekLabel"
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  yAxisId="left"
-                  tick={{ fontSize: 11, fill: '#1d4ed8' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
-                />
-                <YAxis
-                  yAxisId="right"
-                  orientation="right"
-                  tick={{ fontSize: 11, fill: '#059669' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #1e293b',
-                    borderRadius: '10px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                  }}
-                  formatter={(value, name) => {
-                    const label = String(name ?? '');
-                    if (label === 'Sales Volume (Units)') return [`${Number(value ?? 0)} units`, label];
-                    return [formatKES(Number(value ?? 0)), label];
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Line
-                  yAxisId="left"
-                  type="monotone"
-                  dataKey="profit"
-                  name="Weekly Profit (KES)"
-                  stroke="#1d4ed8"
-                  strokeWidth={2.5}
-                  dot={{ r: 3.5, fill: '#1d4ed8' }}
-                  activeDot={{ r: 5 }}
-                />
-                <Line
-                  yAxisId="right"
-                  type="monotone"
-                  dataKey="salesVolume"
-                  name="Sales Volume (Units)"
-                  stroke="#059669"
-                  strokeWidth={2.5}
-                  dot={{ r: 3.5, fill: '#059669' }}
-                  activeDot={{ r: 5 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+      {activeTab === 'payments' && (
+        !canAdvancedFinancial && onOpenBilling ? (
+          <PlanUpgradeGate mode="upgrade" featureKey="advanced_financial_reports" onOpenBilling={onOpenBilling} />
+        ) : (
+          <PaymentReconciliationTab snapshot={snapshot} />
+        )
+      )}
 
-        {/* Daily / Hourly Revenue, Expenses & Net Profit Chart */}
-        <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {period === 'today'
-                  ? 'Today Hourly Revenue, Expenses & Net Profit'
-                  : 'Daily Revenue, Expenses & Net Profit'}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{filterLabel}</p>
-            </div>
-            <Wallet className="w-4 h-4 text-emerald-600 shrink-0 mt-1" />
-          </div>
+      {activeTab === 'branches' && isFinanceOrManager && (
+        !canBranchReports && onOpenBilling ? (
+          <PlanUpgradeGate mode="upgrade" featureKey="consolidated_branch_reports" onOpenBilling={onOpenBilling} />
+        ) : (
+          <MultiBranchReportTab snapshot={snapshot} />
+        )
+      )}
 
-          <div className="h-72 w-full">
-            {dailyFinancialSeries.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-                No sales or expense entries in this filtered period.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={dailyFinancialSeries} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.35} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#0f172a',
-                      border: '1px solid #1e293b',
-                      borderRadius: '10px',
-                      color: '#f8fafc',
-                      fontSize: '12px',
-                    }}
-                    formatter={(value, name) => [formatKES(Number(value ?? 0)), String(name ?? '')]}
-                  />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Bar dataKey="revenue" name="Revenue (KES)" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="expenses" name="Expenses (KES)" fill="#d97706" radius={[4, 4, 0, 0]} />
-                  <Line
-                    type="monotone"
-                    dataKey="netProfit"
-                    name="Net Profit (KES)"
-                    stroke="#059669"
-                    strokeWidth={2.5}
-                    dot={{ r: 3, fill: '#059669' }}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Graphical Charts Row 2: Current Month Daily Revenue Trend Line Chart + Sales by Stock Category */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        {/* Current Month Daily Revenue Trend LineChart */}
-        <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Daily Revenue Trend — {currentMonthLabel}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Day-by-day revenue performance for the current calendar month · Month Total:{' '}
-                <span className="font-mono-num font-bold text-blue-700 dark:text-blue-400">
-                  {formatKES(currentMonthTotalRevenue)}
-                </span>
-              </p>
-            </div>
-            <TrendingUp className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0 mt-1" />
-          </div>
-
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={currentMonthDailyRevenueData} margin={{ top: 8, right: 14, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.35} />
-                <XAxis
-                  dataKey="dayLabel"
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  interval={2}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #1e293b',
-                    borderRadius: '10px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                  }}
-                  labelFormatter={(day) => `Day ${String(day)} · ${currentMonthLabel}`}
-                  formatter={(value, name) => [formatKES(Number(value ?? 0)), String(name ?? '')]}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                {Number(settings.dailyRevenueGoal) > 0 && (
-                  <ReferenceLine
-                    y={Number(settings.dailyRevenueGoal)}
-                    stroke="#0284c7"
-                    strokeDasharray="4 4"
-                    label={{
-                      value: 'Daily Goal',
-                      position: 'insideTopRight',
-                      fill: '#0284c7',
-                      fontSize: 10,
-                    }}
-                  />
-                )}
-                <Line
-                  type="monotone"
-                  dataKey="revenue"
-                  name="Daily Revenue (KES)"
-                  stroke="#1d4ed8"
-                  strokeWidth={2.5}
-                  dot={{ r: 2.5, fill: '#1d4ed8' }}
-                  activeDot={{ r: 5 }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="grossProfit"
-                  name="Daily Gross Profit (KES)"
-                  stroke="#059669"
-                  strokeWidth={2}
-                  dot={false}
-                  activeDot={{ r: 4 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Sales by Stock Category (Medicine, Medical Tools, Consumables, etc.) */}
-        <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Sales by Stock Category
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Medicine, Medical Tools, First Aid &amp; Supplements
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={exportCategorySalesCsv}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3 h-3" />
-              CSV
-            </button>
-          </div>
-
-          <div className="h-44 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={categorySalesData} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.3} />
-                <XAxis
-                  dataKey="category"
-                  tick={{ fontSize: 10, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => String(v).split(' ')[0]}
-                />
-                <YAxis
-                  tick={{ fontSize: 10, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #1e293b',
-                    borderRadius: '10px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                  }}
-                  formatter={(value, name) => [formatKES(Number(value ?? 0)), String(name ?? '')]}
-                />
-                <Bar dataKey="revenue" name="Revenue (KES)" fill="#1d4ed8" radius={[5, 5, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-            {categorySalesData.map((row) => (
-              <div key={row.category} className="py-2 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">{row.category}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                    {row.units} units · {row.sharePct.toFixed(1)}% share
-                  </div>
-                </div>
-                <div className="text-right font-mono-num shrink-0">
-                  <div className="font-bold text-slate-900 dark:text-slate-100">{formatKES(row.revenue)}</div>
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                    +{formatKES(row.profit)}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Graphical Row 2: Settlement Mix Bar Chart + Operating Expenses Ledger */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Settlement Mix Chart */}
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Settlement Mix (KES)</h3>
-            <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-              VAT {formatKES(analytics.totalVat)}
-            </span>
-          </div>
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={settlementChartData} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.3} />
-                <XAxis dataKey="method" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    border: '1px solid #1e293b',
-                    borderRadius: '10px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                  }}
-                  formatter={(val) => [formatKES(Number(val ?? 0)), 'Collected']}
-                />
-                <Bar dataKey="amount" fill="#1d4ed8" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Operating Expenses Side */}
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Expenses Side ({filteredExpenses.length})
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Total: <span className="font-mono-num font-bold text-amber-700 dark:text-amber-400">{formatKES(analytics.totalExpenses)}</span>
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={isOffline}
-              onClick={() => setExpenseModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Expense
-            </button>
-          </div>
-
-          {filteredExpenses.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400 flex-1 flex flex-col items-center justify-center gap-2">
-              <TrendingDown className="w-6 h-6 text-slate-300 dark:text-slate-600" />
-              <span>No expenses logged for this filtered period.</span>
-            </div>
-          ) : (
-            <div className="overflow-x-auto max-h-64 overflow-y-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="py-2.5 px-5">Expense</th>
-                    <th className="py-2.5 px-4">Date &amp; Method</th>
-                    <th className="py-2.5 px-4 text-right">Amount</th>
-                    {staff.role === 'admin' && <th className="py-2.5 px-4 text-right">Action</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {filteredExpenses.map((exp) => (
-                    <tr key={exp.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-5 font-medium text-slate-900 dark:text-slate-100">
-                        {exp.title}
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {EXPENSE_CATEGORIES.find((c) => c.value === exp.category)?.label || exp.category} · {exp.recordedByName}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 font-mono-num">
-                        {exp.dateStr} · {exp.paymentMethod.toUpperCase()}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono-num font-bold text-amber-700 dark:text-amber-400">
-                        {formatKES(exp.amount)}
-                      </td>
-                      {staff.role === 'admin' && (
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            disabled={isOffline}
-                            onClick={() => handleDeleteExpense(exp)}
-                            className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 cursor-pointer"
-                            title="Delete expense"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Fast-Moving Stock & End-of-Day Closure History */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Fast-Moving Stock</h3>
-            <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-              {analytics.totalCatalogSkus} SKUs
-            </span>
-          </div>
-          {analytics.fastMovers.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-              No active SKUs in catalog yet.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="py-2.5 px-5">Medicine / Product</th>
-                    <th className="py-2.5 px-4 text-right">Sold</th>
-                    <th className="py-2.5 px-4 text-right">Stock</th>
-                    <th className="py-2.5 px-5 text-right">Revenue (KES)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {analytics.fastMovers.slice(0, 8).map((fm) => (
-                    <tr
-                      key={fm.product.id}
-                      onClick={() => onInspectProduct?.(fm.product)}
-                      className="hover:bg-blue-50/50 dark:hover:bg-blue-950/30 cursor-pointer transition-colors"
-                    >
-                      <td className="py-3 px-5 font-medium text-slate-900 dark:text-slate-100">
-                        {fm.product.brandName}
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {fm.nextExpiry ? `Next Exp: ${fm.nextExpiry}` : 'No stock'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-num text-slate-700 dark:text-slate-300">
-                        {fm.unitsSold}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono-num font-semibold ${
-                          fm.sellableStock <= fm.product.reorderLevel ? 'text-amber-600' : 'text-emerald-600'
-                        }`}
-                      >
-                        {fm.sellableStock}
-                      </td>
-                      <td className="py-3 px-5 text-right font-mono-num font-bold text-blue-700 dark:text-blue-400">
-                        {formatKES(fm.revenueKes)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-
-        {/* End-of-Day Closures Audit Table */}
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">End-of-Day Closures</h3>
-            <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-              {dailyClosures.length} saved
-            </span>
-          </div>
-          {dailyClosures.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
-              No days closed yet. Click &ldquo;End the Day&rdquo; at closing time to snapshot and reset daily counters.
-            </div>
-          ) : (
-            <div className="overflow-x-auto max-h-72 overflow-y-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="py-2.5 px-4">Date &amp; Staff</th>
-                    <th className="py-2.5 px-3 text-right">Revenue</th>
-                    <th className="py-2.5 px-3 text-right">Expenses</th>
-                    <th className="py-2.5 px-4 text-right">Net Profit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {dailyClosures.slice(0, 12).map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4">
-                        <div className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-                          {c.closedDate}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {c.closedByName} · {c.salesCount} sales
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono-num text-blue-700 dark:text-blue-400">
-                        {formatKES(c.revenue)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono-num text-amber-700 dark:text-amber-400">
-                        {formatKES(c.expensesTotal)}
-                      </td>
-                      <td
-                        className={`py-2.5 px-4 text-right font-mono-num font-bold ${
-                          c.netProfit >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'
-                        }`}
-                      >
-                        {formatKES(c.netProfit)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
+      {activeTab === 'sheets' && canAccessGoogleSheets && sheetsRealtime && (
+        <GoogleSheetsPanel
+          activeBusinessId={activeBusinessId}
+          businessesList={businessesList}
+          settings={settings}
+          products={products}
+          batches={batches}
+          sales={sales}
+          patients={patients}
+          expenses={expenses}
+          branches={branches}
+          auditLogs={auditLogs}
+          isOffline={isOffline}
+          realtime={sheetsRealtime}
+          onNotify={onNotify}
+        />
+      )}
+      </>
+      )}
 
       {/* Add Operating Expense Modal */}
       {expenseModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleAddExpense}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-xl"
           >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Log Operating Expense</h3>
+            <div className="px-6 py-4 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#102A43] dark:text-slate-100">
+                Log Operating Expense ({operationalBranchName})
+              </h3>
               <button
                 type="button"
                 onClick={() => setExpenseModalOpen(false)}
-                className="p-1.5 text-slate-500 cursor-pointer"
+                className="p-1.5 text-[#64748B] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="p-6 space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">
                   Expense Description *
                 </label>
                 <input
@@ -2475,16 +1685,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   value={expTitle}
                   onChange={(e) => setExpTitle(e.target.value)}
                   placeholder="e.g. Rider delivery fee / Electricity token"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Category *</label>
+                  <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">Category *</label>
                   <select
                     value={expCategory}
                     onChange={(e) => setExpCategory(e.target.value as ExpenseCategory)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
                   >
                     {EXPENSE_CATEGORIES.map((c) => (
                       <option key={c.value} value={c.value}>
@@ -2494,7 +1704,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Amount (KES) *</label>
+                  <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">Amount (KSh) *</label>
                   <input
                     type="number"
                     min={1}
@@ -2503,17 +1713,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                     value={expAmount}
                     onChange={(e) => setExpAmount(e.target.value)}
                     placeholder="500"
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num text-slate-900 dark:text-slate-100"
+                    className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg font-mono-num text-[#102A43] dark:text-slate-100"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Paid Via *</label>
+                  <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">Paid Via *</label>
                   <select
                     value={expMethod}
                     onChange={(e) => setExpMethod(e.target.value as 'cash' | 'mpesa' | 'bank')}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
                   >
                     <option value="cash">Cash Drawer</option>
                     <option value="mpesa">M-Pesa</option>
@@ -2521,39 +1731,39 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Date *</label>
+                  <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">Date *</label>
                   <input
                     type="date"
                     required
                     value={expDate}
                     onChange={(e) => setExpDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num text-slate-900 dark:text-slate-100"
+                    className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg font-mono-num text-[#102A43] dark:text-slate-100"
                   />
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Notes</label>
+                <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">Notes</label>
                 <input
                   type="text"
                   value={expNotes}
                   onChange={(e) => setExpNotes(e.target.value)}
                   placeholder="Receipt / reference info"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
                 />
               </div>
             </div>
-            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3">
+            <div className="px-6 py-4 bg-[#F4F7FB] dark:bg-slate-950 border-t border-[#E5EAF0] dark:border-slate-800 flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setExpenseModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-[#102A43] dark:text-slate-300 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-700 rounded-lg cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={savingExpense || isOffline}
-                className="px-5 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                disabled={savingExpense}
+                className="px-5 py-2 bg-[#1565C0] hover:bg-[#104E96] disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
               >
                 {savingExpense ? 'Saving…' : 'Save Expense'}
               </button>
@@ -2567,68 +1777,68 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleConfirmEndOfDay}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-xl"
           >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                End the Day &amp; Reset for Tomorrow
+            <div className="px-6 py-4 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#102A43] dark:text-slate-100">
+                End the Day ({operationalBranchName})
               </h3>
               <button
                 type="button"
                 onClick={() => setEodModalOpen(false)}
-                className="p-1.5 text-slate-500 cursor-pointer"
+                className="p-1.5 text-[#64748B] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="p-6 space-y-4 text-xs">
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                This saves today&apos;s financial summary into the End-of-Day Closures ledger and resets today&apos;s
-                active counters to <span className="font-semibold text-slate-900 dark:text-slate-100">KSh 0.00</span>{' '}
-                for tomorrow. All historical receipts remain searchable by date, week, or month.
+              <p className="text-[#64748B] dark:text-slate-400 leading-relaxed">
+                This saves today&apos;s financial summary into the End-of-Day Closures ledger and resets active daily
+                counters to <span className="font-semibold text-[#102A43] dark:text-slate-100">KSh 0.00</span>. All
+                historical receipts remain searchable across every BI report.
               </p>
 
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="p-4 rounded-xl bg-[#F4F7FB] dark:bg-slate-950 border border-[#E5EAF0] dark:border-slate-800 space-y-2">
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Daily Receipts</span>
-                  <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                  <span className="text-[#64748B]">Daily Receipts</span>
+                  <span className="font-mono-num font-bold text-[#102A43] dark:text-slate-100">
                     {todayActiveMetrics.salesCount} ({todayActiveMetrics.units} units)
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Daily Revenue</span>
-                  <span className="font-mono-num font-bold text-blue-700 dark:text-blue-400">
+                  <span className="text-[#64748B]">Daily Revenue</span>
+                  <span className="font-mono-num font-bold text-[#1565C0] dark:text-blue-400">
                     {formatKES(todayActiveMetrics.revenue)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Batch Cost (COGS)</span>
-                  <span className="font-mono-num text-slate-700 dark:text-slate-300">
+                  <span className="text-[#64748B]">Batch Cost (COGS)</span>
+                  <span className="font-mono-num text-[#102A43] dark:text-slate-300">
                     {formatKES(todayActiveMetrics.cogs)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Gross Profit</span>
-                  <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span className="text-[#64748B]">Gross Profit</span>
+                  <span className="font-mono-num font-semibold text-[#16A36A] dark:text-emerald-400">
                     {formatKES(todayActiveMetrics.grossProfit)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Daily Expenses</span>
-                  <span className="font-mono-num font-semibold text-amber-700 dark:text-amber-400">
+                  <span className="text-[#64748B]">Daily Expenses</span>
+                  <span className="font-mono-num font-semibold text-[#B45309] dark:text-amber-400">
                     -{formatKES(todayActiveMetrics.expensesTotal)}
                   </span>
                 </div>
-                <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-800 text-sm">
-                  <span className="font-bold text-slate-900 dark:text-slate-100">Net Profit</span>
-                  <span className="font-mono-num font-bold text-blue-800 dark:text-blue-400">
+                <div className="flex justify-between pt-2 border-t border-[#E5EAF0] dark:border-slate-800 text-sm">
+                  <span className="font-bold text-[#102A43] dark:text-slate-100">Net Profit</span>
+                  <span className="font-mono-num font-bold text-[#1565C0] dark:text-blue-400">
                     {formatKES(todayActiveMetrics.netProfit)}
                   </span>
                 </div>
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">
                   Closing Handover Notes (Optional)
                 </label>
                 <input
@@ -2636,22 +1846,22 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   value={eodNotes}
                   onChange={(e) => setEodNotes(e.target.value)}
                   placeholder="Cash banked, pending deliveries, etc."
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
                 />
               </div>
             </div>
-            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3">
+            <div className="px-6 py-4 bg-[#F4F7FB] dark:bg-slate-950 border-t border-[#E5EAF0] dark:border-slate-800 flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setEodModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-[#102A43] dark:text-slate-300 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-700 rounded-lg cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={closingDay || isOffline}
-                className="inline-flex items-center gap-1.5 px-5 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#1565C0] hover:bg-[#104E96] disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {closingDay ? 'Closing Day…' : 'Confirm End of Day & Reset'}
@@ -2660,33 +1870,35 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           </form>
         </div>
       )}
+
       {/* Manual Email Financial Report Modal */}
       {emailModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleManualEmailReport}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-800 rounded-2xl w-full max-w-md overflow-hidden shadow-xl"
           >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <div className="px-6 py-4 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#102A43] dark:text-slate-100">
                 Email Profit &amp; Loss Report
               </h3>
               <button
                 type="button"
                 onClick={() => setEmailModalOpen(false)}
-                className="p-1.5 text-slate-500 cursor-pointer"
+                className="p-1.5 text-[#64748B] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="p-6 space-y-4 text-xs">
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Dispatches the <span className="font-semibold text-slate-900 dark:text-slate-100">{filterLabel}</span>{' '}
-                summary (Revenue {formatKES(analytics.totalRevenue)}, Expenses {formatKES(analytics.totalExpenses)}, Net Profit{' '}
-                {formatKES(analytics.netProfit)}) with an Excel-structured CSV attached.
+              <p className="text-[#64748B] dark:text-slate-400 leading-relaxed">
+                Dispatches the <span className="font-semibold text-[#102A43] dark:text-slate-100">{snapshot.period.label}</span>{' '}
+                summary for {activeBranchName} (Revenue {formatKES(snapshot.financial.netSalesRevenue)}, Expenses{' '}
+                {formatKES(snapshot.financial.expensesTotal)}, Net Profit {formatKES(snapshot.financial.netProfit)}) with
+                CSV attached.
               </p>
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block font-semibold text-[#102A43] dark:text-slate-300 mb-1">
                   Recipient Email *
                 </label>
                 <input
@@ -2694,23 +1906,23 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                   required
                   value={reportRecipient}
                   onChange={(e) => setReportRecipient(e.target.value)}
-                  placeholder="manager@pharmacy.co.ke"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  placeholder="manager@business.co.ke"
+                  className="w-full px-3 py-2 bg-[#F4F7FB] dark:bg-slate-800 border border-[#E5EAF0] dark:border-slate-700 rounded-lg text-[#102A43] dark:text-slate-100"
                 />
               </div>
             </div>
-            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3">
+            <div className="px-6 py-4 bg-[#F4F7FB] dark:bg-slate-950 border-t border-[#E5EAF0] dark:border-slate-800 flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setEmailModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-[#102A43] dark:text-slate-300 bg-white dark:bg-slate-900 border border-[#E5EAF0] dark:border-slate-700 rounded-lg cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={sendingEmail || isOffline}
-                className="inline-flex items-center gap-1.5 px-5 py-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#1565C0] hover:bg-[#104E96] disabled:opacity-50 text-white text-xs font-semibold rounded-lg cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
                 {sendingEmail ? 'Sending…' : 'Send Report & CSV'}

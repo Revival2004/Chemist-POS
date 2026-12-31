@@ -12,16 +12,19 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'BlueCross POS',
-          short_name: 'BlueCross',
-          description: 'All-inclusive retail and dispensing chemist POS with KES/VAT billing, FEFO batch & expiry tracking, M-Pesa STK Push, and offline sync.',
-          theme_color: '#1d4ed8',
-          background_color: '#f8fafc',
+          name: 'Insight POS',
+          short_name: 'InsightPOS',
+          description: 'Insight POS multi-industry Point of Sale with KES/VAT billing, batch & inventory management, M-Pesa STK Push, and offline sync.',
+          theme_color: '#1565C0',
+          background_color: '#F4F7FB',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          display_override: ['standalone', 'minimal-ui'],
+          orientation: 'any',
+          prefer_related_applications: false,
           start_url: '/',
           scope: '/',
           icons: [
@@ -47,7 +50,21 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globIgnores: ['**/assets/aistudio/**'],
+          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: 'index.html',
+          navigateFallbackAllowlist: [/^\/(?!(?:api\/|\.well-known\/|__\/|manifest\.webmanifest|dev-sw\.js|sw\.js|workbox-|assets\/)).*/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/\.well-known\//,
+            /^\/__\//,
+            /manifest\.webmanifest$/,
+            /dev-sw\.js/,
+            /workbox-/,
+          ],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -81,9 +98,54 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          navigateFallback: 'index.html',
+          navigateFallbackAllowlist: [/^\/(?!(?:api\/|\.well-known\/|__\/|manifest\.webmanifest|dev-sw\.js|sw\.js|workbox-|assets\/)).*/],
         },
       }),
+      // In dev/serve mode, vite-plugin-pwa's injected registerDevSW() calls
+      // import.meta.hot.send('vite-pwa-plugin:dev-ready') immediately on load,
+      // which throws SendBeforeConnectError (when HMR connects async) or
+      // TypeError: Cannot read properties of undefined (reading 'send') (when
+      // HMR is disabled). src/main.tsx already registers the SW directly via
+      // virtual:pwa-register, so this HMR ping is redundant while
+      // manifest.webmanifest and dev-sw.js remain fully active.
+      {
+        name: 'strip-pwa-dev-hmr-in-serve',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const urlPath = (req.url || '').split('?')[0];
+            if (urlPath === '/@vite-plugin-pwa/pwa-entry-point-loaded') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end('export default function registerDevSW() {}\n');
+              return;
+            }
+            if (urlPath === '/registerSW.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.end('// Handled via virtual:pwa-register in src/main.tsx\n');
+              return;
+            }
+            if (urlPath === '/dev-sw.js' || urlPath === '/sw.js') {
+              res.setHeader('Service-Worker-Allowed', '/');
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+            next();
+          });
+        },
+        transformIndexHtml: {
+          order: 'post',
+          handler(html: string) {
+            return html.replace(
+              /<script\s+id="vite-plugin-pwa:register-dev-sw"[^>]*>[\s\S]*?<\/script>\s*/g,
+              ''
+            );
+          },
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

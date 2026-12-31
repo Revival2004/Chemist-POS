@@ -3,20 +3,33 @@ import React, { useEffect, useState } from 'react';
 export const SESSION_PROGRESS_PREFIX = 'bluecross_session:';
 const SCROLL_Y_KEY = 'app_scroll_y';
 
-function getStorage(): Storage | null {
+function getAvailableStorages(): Storage[] {
+  const list: Storage[] = [];
+  if (typeof window === 'undefined' && typeof globalThis === 'undefined') return list;
+  const globalObj = typeof window !== 'undefined' ? window : (globalThis as unknown as {
+    localStorage?: Storage;
+    sessionStorage?: Storage;
+  });
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      return window.sessionStorage;
+    if (globalObj.localStorage) {
+      list.push(globalObj.localStorage);
     }
   } catch {
-    // Ignore restricted storage access
+    // Ignore restricted localStorage access
   }
-  return null;
+  try {
+    if (globalObj.sessionStorage) {
+      list.push(globalObj.sessionStorage);
+    }
+  } catch {
+    // Ignore restricted sessionStorage access
+  }
+  return list;
 }
 
 export function readSessionProgress<T>(key: string, fallback: T | (() => T)): T {
-  const storage = getStorage();
-  if (storage) {
+  const storages = getAvailableStorages();
+  for (const storage of storages) {
     try {
       const raw = storage.getItem(`${SESSION_PROGRESS_PREFIX}${key}`);
       if (raw !== null) {
@@ -30,45 +43,49 @@ export function readSessionProgress<T>(key: string, fallback: T | (() => T)): T 
 }
 
 export function writeSessionProgress<T>(key: string, value: T): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    if (value === undefined) {
-      storage.removeItem(`${SESSION_PROGRESS_PREFIX}${key}`);
-    } else {
-      storage.setItem(`${SESSION_PROGRESS_PREFIX}${key}`, JSON.stringify(value));
+  const storages = getAvailableStorages();
+  if (storages.length === 0) return;
+  for (const storage of storages) {
+    try {
+      if (value === undefined) {
+        storage.removeItem(`${SESSION_PROGRESS_PREFIX}${key}`);
+      } else {
+        storage.setItem(`${SESSION_PROGRESS_PREFIX}${key}`, JSON.stringify(value));
+      }
+    } catch {
+      // Ignore storage quota / private mode errors
     }
-  } catch {
-    // Ignore sessionStorage quota / private mode errors
   }
 }
 
 export function removeSessionProgress(key: string): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    storage.removeItem(`${SESSION_PROGRESS_PREFIX}${key}`);
-  } catch {
-    // Ignore
+  const storages = getAvailableStorages();
+  for (const storage of storages) {
+    try {
+      storage.removeItem(`${SESSION_PROGRESS_PREFIX}${key}`);
+    } catch {
+      // Ignore
+    }
   }
 }
 
 export function clearAllSessionProgress(): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    const keysToDelete: string[] = [];
-    for (let i = 0; i < storage.length; i++) {
-      const k = storage.key(i);
-      if (k && k.startsWith(SESSION_PROGRESS_PREFIX)) {
-        keysToDelete.push(k);
+  const storages = getAvailableStorages();
+  for (const storage of storages) {
+    try {
+      const keysToDelete: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && k.startsWith(SESSION_PROGRESS_PREFIX)) {
+          keysToDelete.push(k);
+        }
       }
+      for (const k of keysToDelete) {
+        storage.removeItem(k);
+      }
+    } catch {
+      // Ignore
     }
-    for (const k of keysToDelete) {
-      storage.removeItem(k);
-    }
-  } catch {
-    // Ignore
   }
 }
 
@@ -83,9 +100,9 @@ export function getSessionScrollY(): number {
 }
 
 /**
- * React state hook backed by window.sessionStorage.
- * Preserves progress precisely across browser/PWA refreshes,
- * while automatically resetting when the browser tab/app is closed.
+ * React state hook backed by localStorage (with sessionStorage mirror).
+ * Preserves exact workspace progress, filters, and open views instantly across
+ * browser refreshes and standalone PWA/APK restarts until explicit sign-out.
  */
 export function useSessionState<T>(
   key: string,

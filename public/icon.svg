@@ -1,30 +1,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2563EB" />
-      <stop offset="100%" stop-color="#1E3A8A" />
+      <stop offset="0%" stop-color="#1D4ED8" />
+      <stop offset="100%" stop-color="#0F172A" />
     </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="54%" r="36%">
+      <stop offset="0%" stop-color="#FEF08A" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#FEF08A" stop-opacity="0" />
+    </radialGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="256" cy="272" r="168" fill="url(#glow)" />
+  <!-- Top pendant cord & screw socket -->
+  <path d="M256 36V88" stroke="#FDE68A" stroke-width="22" stroke-linecap="round" />
+  <rect x="196" y="84" width="120" height="56" rx="20" fill="#E2E8F0" />
+  <path d="M206 162H306" stroke="#CBD5E1" stroke-width="24" stroke-linecap="round" />
+  <!-- Upside-down bulb glass dome -->
   <path
-    d="M192 80C192 68.9543 200.954 60 212 60H300C311.046 60 320 68.9543 320 80V192H432C443.046 192 452 200.954 452 212V300C452 311.046 443.046 320 432 320H320V432C320 443.046 311.046 452 300 452H212C200.954 452 192 443.046 192 432V320H80C68.9543 320 60 311.046 60 300V212C60 200.954 68.9543 192 80 192H192V80Z"
-    fill="#FFFFFF"
-    fill-opacity="0.97"
+    d="M202 170H310L320 208C348 228 366 260 364 296C360 350 314 390 256 390C198 390 152 350 148 296C146 260 164 228 192 208L202 170Z"
+    fill="#FEF08A"
+    stroke="#FFFFFF"
+    stroke-width="20"
+    stroke-linejoin="round"
   />
+  <!-- Filament inside -->
   <path
-    d="M278 96C278 63 303 38 336 38C369 38 392 63 392 96V138C392 176 362 204 325 204"
-    stroke="#1E3A8A"
-    stroke-width="28"
+    d="M232 204V256L256 294L280 256V204"
+    stroke="#B45309"
+    stroke-width="20"
     stroke-linecap="round"
+    stroke-linejoin="round"
   />
-  <circle cx="278" cy="105" r="16" fill="#1D4ED8" />
-  <circle cx="392" cy="105" r="16" fill="#1D4ED8" />
-  <path
-    d="M325 204C285 204 256 234 256 274V324C256 362 225 388 189 388C155 388 131 364 131 331V305"
-    stroke="#1E3A8A"
-    stroke-width="28"
-    stroke-linecap="round"
-  />
-  <circle cx="131" cy="272" r="38" fill="#3B82F6" stroke="#1E3A8A" stroke-width="22" />
-  <circle cx="131" cy="272" r="13" fill="#FFFFFF" />
+  <!-- Illuminating rays downward and outward -->
+  <path d="M256 424V468" stroke="#FEF08A" stroke-width="24" stroke-linecap="round" />
+  <path d="M148 398L114 432" stroke="#FEF08A" stroke-width="24" stroke-linecap="round" />
+  <path d="M364 398L398 432" stroke="#FEF08A" stroke-width="24" stroke-linecap="round" />
+  <path d="M98 296H56" stroke="#FEF08A" stroke-width="24" stroke-linecap="round" />
+  <path d="M456 296H414" stroke="#FEF08A" stroke-width="24" stroke-linecap="round" />
 </svg>

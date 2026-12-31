@@ -1,10 +1,18 @@
+import { serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from './firebase';
+import { scopedDoc } from './tenantScope';
 import {
+  AuditLogCategory,
   BLUEPRINT_LIMITS,
   CartItem,
   ClinicalAlert,
   InventoryBatch,
+  LoyaltyTier,
+  NotificationCategory,
   Patient,
   Product,
+  StaffMember,
+  StoreSettings,
   TaxCategory,
 } from '../types/pharmacy';
 
@@ -140,6 +148,63 @@ export function toLocalTimeHHMM(date: Date): string {
   const h = String(date.getHours()).padStart(2, '0');
   const m = String(date.getMinutes()).padStart(2, '0');
   return `${h}:${m}`;
+}
+
+export function normalizeBusinessDayEndTime(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  const match = /^(\d{2}):(\d{2})$/.exec(trimmed);
+  if (!match) return '23:59';
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return '23:59';
+  }
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Returns the business-day key (YYYY-MM-DD) for a given timestamp using the owner's configured closing time.
+ * - `23:59` or `00:00`: standard calendar day (00:00 -> 23:59:59).
+ * - Evening/afternoon cutoff (12:00..23:58, e.g. `22:00`): sales before `22:00` belong to today; at `22:00` the new business day begins.
+ * - Overnight cutoff (00:01..11:59, e.g. `02:00`): sales before `02:00` still belong to the previous day until `02:00`.
+ */
+export function getBusinessDayKey(date: Date, businessDayEndTime?: string): string {
+  const cutoff = normalizeBusinessDayEndTime(businessDayEndTime);
+  const [ch, cm] = cutoff.split(':').map(Number);
+  const cutoffMins = ch * 60 + cm;
+  if (cutoffMins === 0 || cutoffMins >= 1439) {
+    return toLocalDateKey(date);
+  }
+  const adjusted = new Date(date);
+  const dtMins = date.getHours() * 60 + date.getMinutes();
+  if (cutoffMins < 720) {
+    // Overnight closing time (e.g. 02:00): times before cutoff still belong to yesterday's business day
+    if (dtMins < cutoffMins) {
+      adjusted.setDate(adjusted.getDate() - 1);
+    }
+  } else {
+    // Evening closing time (e.g. 22:00): times at/after cutoff begin tomorrow's business day
+    if (dtMins >= cutoffMins) {
+      adjusted.setDate(adjusted.getDate() + 1);
+    }
+  }
+  return toLocalDateKey(adjusted);
+}
+
+export function getPreviousBusinessDayKey(now: Date, businessDayEndTime?: string): string {
+  const currentKey = getBusinessDayKey(now, businessDayEndTime);
+  const [y, m, d] = currentKey.split('-').map(Number);
+  const prev = new Date(y, (m || 1) - 1, (d || 1) - 1);
+  return toLocalDateKey(prev);
+}
+
+export function isBeforeBusinessDayEnd(now: Date, businessDayEndTime?: string): boolean {
+  const cutoff = normalizeBusinessDayEndTime(businessDayEndTime);
+  const [ch, cm] = cutoff.split(':').map(Number);
+  const cutoffMins = ch * 60 + cm;
+  if (cutoffMins === 0) return false;
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  return nowMins < cutoffMins;
 }
 
 export function formatTimestamp(ts: unknown): string {
@@ -370,23 +435,60 @@ export function buildWhatsAppReceiptText(
     receiptNumber: string;
     cashierName: string;
     patientName?: string;
+    branchName?: string;
     items: Array<{ name: string; qty: number; unitPrice: number; lineTotal: number; batchNumber: string }>;
     subtotal: number;
     discountTotal: number;
     vatTotal: number;
     exemptTotal: number;
     grandTotal: number;
-    payments: Array<{ method: string; amount: number; reference?: string }>;
+    payments: Array<{ method: string; amount: number; reference?: string; payerName?: string }>;
+    etims?: {
+      status?: string;
+      cuInvoiceNo?: string;
+      rcptSign?: string;
+      sdcDateTime?: string;
+      scuId?: string;
+      bhfId?: string;
+      qrUrl?: string;
+      buyerPin?: string;
+    };
   },
-  settings: { pharmacyName: string; branchName: string; phone: string; ppbLicense?: string; defaultVatRate: number; receiptFooter?: string }
+  settings: {
+    pharmacyName: string;
+    branchName: string;
+    phone: string;
+    ppbLicense?: string;
+    kraPin?: string;
+    defaultVatRate: number;
+    receiptFooter?: string;
+  }
 ): string {
+  const displayBranch = sale.branchName || settings.branchName;
+  const etimsLines: string[] = [];
+  if (sale.etims?.status === 'fiscalized') {
+    etimsLines.push(`--------------------------------`);
+    etimsLines.push(`*KRA eTIMS FISCAL TAX INVOICE*`);
+    if (sale.etims.buyerPin) etimsLines.push(`Buyer PIN: ${sale.etims.buyerPin}`);
+    if (sale.etims.cuInvoiceNo) etimsLines.push(`CU Invoice No: ${sale.etims.cuInvoiceNo}`);
+    if (sale.etims.scuId) etimsLines.push(`SCU ID: ${sale.etims.scuId}`);
+    if (sale.etims.rcptSign) etimsLines.push(`Signature: ${sale.etims.rcptSign}`);
+    if (sale.etims.sdcDateTime) etimsLines.push(`SDC Time: ${sale.etims.sdcDateTime}`);
+    if (sale.etims.qrUrl) etimsLines.push(`Verify KRA: ${sale.etims.qrUrl}`);
+  } else if (sale.etims?.status === 'queued_offline') {
+    etimsLines.push(`eTIMS Status: Queued Offline (Pending Sync)`);
+  } else if (sale.etims?.status === 'failed' || sale.etims?.status === 'not_submitted') {
+    etimsLines.push(`eTIMS Status: Pending Submission`);
+  }
+
   const lines: string[] = [
     `*${settings.pharmacyName}*`,
-    `${settings.branchName} · Tel: ${settings.phone}`,
+    `${displayBranch} · Tel: ${settings.phone}`,
     settings.ppbLicense ? `PPB: ${settings.ppbLicense}` : '',
+    settings.kraPin ? `KRA PIN: ${settings.kraPin}` : '',
     `--------------------------------`,
     `Receipt: *${sale.receiptNumber}*`,
-    sale.patientName ? `Patient: ${sale.patientName}` : '',
+    sale.patientName ? `Customer: ${sale.patientName}` : '',
     `Served by: ${sale.cashierName}`,
     `--------------------------------`,
     ...sale.items.map(
@@ -395,12 +497,13 @@ export function buildWhatsAppReceiptText(
     `--------------------------------`,
     `Subtotal: ${formatKES(sale.subtotal)}`,
     sale.discountTotal > 0 ? `Discounts: -${formatKES(sale.discountTotal)}` : '',
-    `VAT Exempt: ${formatKES(sale.exemptTotal)}`,
+    `VAT Exempt (A): ${formatKES(sale.exemptTotal)}`,
     `Included VAT (${settings.defaultVatRate}%): ${formatKES(sale.vatTotal)}`,
     `*TOTAL PAID: ${formatKES(sale.grandTotal)}*`,
-    `Payments: ${sale.payments.map((p) => `${p.method.toUpperCase()} ${formatKES(p.amount)}${p.reference ? ` (${p.reference})` : ''}`).join(', ')}`,
+    `Payments: ${sale.payments.map((p) => `${p.method.toUpperCase()} ${formatKES(p.amount)}${p.reference ? ` (${p.reference})` : ''}${p.payerName ? ` — Paid by: ${p.payerName}` : ''}`).join(', ')}`,
+    ...etimsLines,
     `--------------------------------`,
-    settings.receiptFooter || 'Thank you for choosing BlueCross POS.',
+    settings.receiptFooter || 'Thank you for choosing Insight POS.',
   ];
   return lines.filter(Boolean).join('\n');
 }
@@ -707,5 +810,194 @@ export function getTimeBasedGreeting(displayName?: string | null, now = new Date
     hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const cleanName = String(displayName || '').trim();
   return cleanName ? `${salutation}, ${cleanName}` : salutation;
+}
+
+export function canApplySaleDiscount(role?: string | null): boolean {
+  return role === 'admin' || role === 'pharmacist';
+}
+
+export function getSaleCashSummary(
+  payments: Array<{ method: string; amount: number; tendered?: number; change?: number }>
+): { cashTendered: number; changeGiven: number } {
+  let cashTendered = 0;
+  let changeGiven = 0;
+  for (const p of payments) {
+    if (p.method === 'cash') {
+      const tendered = typeof p.tendered === 'number' && Number.isFinite(p.tendered) ? p.tendered : p.amount;
+      const change =
+        typeof p.change === 'number' && Number.isFinite(p.change)
+          ? p.change
+          : Math.max(0, Number((tendered - p.amount).toFixed(2)));
+      cashTendered += tendered;
+      changeGiven += change;
+    }
+  }
+  return {
+    cashTendered: Number(cashTendered.toFixed(2)),
+    changeGiven: Number(changeGiven.toFixed(2)),
+  };
+}
+
+export function computeShiftTotalsAfterRefund(
+  shift: {
+    openingFloat?: number;
+    expectedCash: number;
+    cashSales: number;
+    mpesaSales: number;
+    cardSales: number;
+    insuranceSales: number;
+    salesCount: number;
+  },
+  salePayments: Array<{ method: string; amount: number }>
+) {
+  let subCash = 0;
+  let subMpesa = 0;
+  let subCard = 0;
+  let subInsurance = 0;
+  for (const p of salePayments) {
+    const amt = Math.max(0, Number(p.amount || 0));
+    if (p.method === 'cash') subCash += amt;
+    else if (p.method === 'mpesa') subMpesa += amt;
+    else if (p.method === 'card') subCard += amt;
+    else if (p.method === 'insurance') subInsurance += amt;
+  }
+  const minExpected = Math.max(0, Number(shift.openingFloat || 0));
+  return {
+    expectedCash: Math.max(minExpected, Number((Number(shift.expectedCash || 0) - subCash).toFixed(2))),
+    cashSales: Math.max(0, Number((Number(shift.cashSales || 0) - subCash).toFixed(2))),
+    mpesaSales: Math.max(0, Number((Number(shift.mpesaSales || 0) - subMpesa).toFixed(2))),
+    cardSales: Math.max(0, Number((Number(shift.cardSales || 0) - subCard).toFixed(2))),
+    insuranceSales: Math.max(0, Number((Number(shift.insuranceSales || 0) - subInsurance).toFixed(2))),
+    salesCount: Math.max(0, Math.floor(Number(shift.salesCount || 0) - 1)),
+  };
+}
+
+export const MAIN_BRANCH_ID = 'main_branch';
+
+export function resolveBranchId(branchId?: string | null): string {
+  const clean = String(branchId || '').trim();
+  return clean || MAIN_BRANCH_ID;
+}
+
+export function matchesBranchFilter(
+  docBranchId: string | undefined | null,
+  activeBranchId: string
+): boolean {
+  if (!activeBranchId || activeBranchId === 'all') return true;
+  return resolveBranchId(docBranchId) === activeBranchId;
+}
+
+export function matchesMedicineQuery(product: Product, rawQuery: string): boolean {
+  const clean = rawQuery.trim().toLowerCase();
+  if (!clean) return true;
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  const searchable = [
+    product.brandName,
+    product.genericName,
+    product.activeIngredient || '',
+    product.strength || '',
+    product.dosageForm,
+    product.category,
+    product.manufacturer || '',
+    product.drugClass || '',
+    product.sku,
+    product.barcode || '',
+    ...product.interactionTags,
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return tokens.every((token) => searchable.includes(token));
+}
+
+export function computeLoyaltyTier(
+  lifetimeSpend: number,
+  settings?: Partial<StoreSettings>
+): LoyaltyTier {
+  const silverMin =
+    settings?.loyaltyTierSilverThreshold && settings.loyaltyTierSilverThreshold > 0
+      ? settings.loyaltyTierSilverThreshold
+      : 10000;
+  const goldMin =
+    settings?.loyaltyTierGoldThreshold && settings.loyaltyTierGoldThreshold > silverMin
+      ? settings.loyaltyTierGoldThreshold
+      : 50000;
+
+  if (lifetimeSpend >= goldMin) return 'Gold';
+  if (lifetimeSpend >= silverMin) return 'Silver';
+  return 'Bronze';
+}
+
+export function computeLoyaltyEarned(
+  grandTotal: number,
+  settings?: Partial<StoreSettings>
+): number {
+  if (settings?.loyaltyEnabled === false) return 0;
+  const rate =
+    typeof settings?.loyaltyPointsPer100Kes === 'number' && settings.loyaltyPointsPer100Kes >= 0
+      ? settings.loyaltyPointsPer100Kes
+      : 1;
+  if (rate <= 0 || grandTotal <= 0) return 0;
+  return Math.max(0, Math.floor((grandTotal / 100) * rate));
+}
+
+export async function logAuditEvent(params: {
+  action: string;
+  category: AuditLogCategory;
+  summary: string;
+  entityId?: string;
+  details?: string;
+  staff: StaffMember;
+  branchId?: string;
+  businessId?: string;
+}): Promise<void> {
+  try {
+    const id = generateDocId('log');
+    await setDoc(scopedDoc(db, 'auditLogs', id, params.businessId), {
+      action: sanitizeString(params.action, 80) || 'event',
+      category: params.category,
+      summary: sanitizeString(params.summary, 240) || 'Action recorded',
+      ...(params.entityId ? { entityId: sanitizeString(params.entityId, 128) } : {}),
+      ...(params.details ? { details: sanitizeString(params.details, 400) } : {}),
+      actorUid: params.staff.uid,
+      actorName: sanitizeString(params.staff.displayName || params.staff.email || 'Staff', 120),
+      actorRole: params.staff.role,
+      ...(params.branchId ? { branchId: sanitizeString(params.branchId, 128) } : {}),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Audit log write skipped:', err);
+  }
+}
+
+export async function pushSystemNotification(params: {
+  category: NotificationCategory;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  entityId?: string;
+  branchId?: string;
+  businessId?: string;
+  staff: StaffMember;
+}): Promise<void> {
+  try {
+    const id = generateDocId('ntf');
+    await setDoc(scopedDoc(db, 'notifications', id, params.businessId), {
+      category: params.category,
+      severity: params.severity,
+      title: sanitizeString(params.title, 140) || 'System Alert',
+      message: sanitizeString(params.message, 400) || 'Operational alert triggered.',
+      ...(params.entityId ? { entityId: sanitizeString(params.entityId, 128) } : {}),
+      ...(params.branchId ? { branchId: sanitizeString(params.branchId, 128) } : {}),
+      readByUids: [],
+      createdByUid: params.staff.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Notification write skipped:', err);
+  }
 }
 

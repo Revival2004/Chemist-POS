@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,9 +11,12 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { evaluateClinicalSafety, formatTimestamp, generateDocId, sanitizeString } from '../lib/clinical';
+import { evaluateClinicalSafety, formatTimestamp, generateDocId, logAuditEvent, sanitizeString } from '../lib/clinical';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { useSessionState } from '../lib/sessionProgress';
+import { scopedDoc } from '../lib/tenantScope';
+import { hasFeatureAccess, isSubscriptionOperational } from '../lib/subscriptionPolicy';
+import { PlanUpgradeGate } from '../components/PlanUpgradeGate';
 import {
   BLUEPRINT_LIMITS,
   Patient,
@@ -22,6 +25,7 @@ import {
   Product,
   RxStatus,
   StaffMember,
+  SubscriptionPlan,
 } from '../types/pharmacy';
 
 interface PrescriptionsViewProps {
@@ -29,6 +33,8 @@ interface PrescriptionsViewProps {
   prescriptions: Prescription[];
   patients: Patient[];
   products: Product[];
+  subscription?: SubscriptionPlan | null;
+  onOpenBilling?: () => void;
   onSendToPos: (rx: Prescription) => void;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -38,6 +44,8 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
   prescriptions,
   patients,
   products,
+  subscription,
+  onOpenBilling,
   onSendToPos,
   onNotify,
 }) => {
@@ -79,7 +87,20 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
     return evaluateClinicalSafety(rxProducts, patient);
   }, [inspectRx, patients, products]);
 
+  const isSubActive = subscription ? isSubscriptionOperational(subscription) : true;
+  const canUsePrescriptions = subscription ? hasFeatureAccess(subscription, 'prescriptions') : true;
+
   const openNewRxModal = () => {
+    if (!isSubActive || !canUsePrescriptions) {
+      onNotify(
+        !isSubActive
+          ? 'Subscription inactive. Renew your monthly plan to create prescriptions.'
+          : 'Prescription management is included in the Professional Plan (KSh 1,500/month).',
+        'info'
+      );
+      onOpenBilling?.();
+      return;
+    }
     setPatientId(patients[0]?.id || '');
     setPrescriberName('');
     setPrescriberLicense('');
@@ -100,6 +121,16 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
     );
     setNewRxOpen(true);
   };
+
+  if ((!isSubActive || !canUsePrescriptions) && onOpenBilling) {
+    return (
+      <PlanUpgradeGate
+        mode={!isSubActive ? 'expired' : 'upgrade'}
+        featureKey="prescriptions"
+        onOpenBilling={onOpenBilling}
+      />
+    );
+  }
 
   const handleCreateRx = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,7 +170,7 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
     }
 
     try {
-      await setDoc(doc(db, 'prescriptions', rxId), payload);
+      await setDoc(scopedDoc(db, 'prescriptions', rxId), payload);
       setNewRxOpen(false);
       onNotify(`Prescription ${rxNumber} logged (${initialStatus}).`, 'success');
     } catch (error) {
@@ -156,13 +187,20 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
     }
     setSaving(true);
     try {
-      await updateDoc(doc(db, 'prescriptions', rx.id), {
+      await updateDoc(scopedDoc(db, 'prescriptions', rx.id), {
         items: rx.items,
         clinicalNotes: rx.clinicalNotes || '',
         status: nextStatus,
         verifiedByUid: staff.uid,
         verifiedByName: staff.displayName,
         updatedAt: serverTimestamp(),
+      });
+      void logAuditEvent({
+        action: `rx_${nextStatus}`,
+        category: 'prescription',
+        summary: `Prescription ${rx.rxNumber} for ${rx.patientName} marked ${nextStatus}`,
+        entityId: rx.id,
+        staff,
       });
       setInspectRx(null);
       onNotify(`Prescription ${rx.rxNumber} marked ${nextStatus}.`, 'success');
@@ -525,10 +563,18 @@ export const PrescriptionsView: React.FC<PrescriptionsViewProps> = ({
                     <div>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">{it.drugName}</div>
                       <div className="text-slate-500 dark:text-slate-400 mt-0.5">{it.dosageInstructions}</div>
+                      {it.dispensedAt && (
+                        <div className="text-[11px] text-emerald-600 font-medium mt-0.5">
+                          Dispensed {it.dispensedQty ?? it.qtyPrescribed} units · {formatTimestamp(it.dispensedAt)}
+                        </div>
+                      )}
                     </div>
                     <div className="font-mono-num text-right text-slate-700 dark:text-slate-300">
-                      <div>Qty: {it.qtyPrescribed}</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">{it.durationDays} days</div>
+                      <div>Prescribed: {it.qtyPrescribed}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {it.durationDays} days
+                        {typeof it.dispensedQty === 'number' ? ` · Dispensed ${it.dispensedQty}` : ''}
+                      </div>
                     </div>
                   </div>
                 ))}

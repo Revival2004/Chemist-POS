@@ -1,0 +1,1138 @@
+# INSIGHT ONLINE
+## COMPLETE MULTI-BRANCH E-COMMERCE, ONLINE RETAIL AND ORDER MANAGEMENT PLATFORM
+### An Integrated Product of Insight POS
+
+You are working on an existing application called INSIGHT POS.
+
+I want you to develop a comprehensive e-commerce platform within this application called INSIGHT ONLINE.
+
+This is a major expansion of Insight POS. It must allow physical businesses to operate fully functional online shops, receive online orders, process payments, manage deliveries, establish pickup stations and serve customers across multiple branches.
+
+Insight Online must work across all supported business categories, including:
+
+1. Hardware shops.
+2. Pharmacies.
+3. Beauty and cosmetics shops.
+4. Supermarkets and marts.
+5. General goods shops.
+6. Boutiques.
+7. Other supported retail businesses.
+
+The objective is to create a unified retail ecosystem where a business can manage its physical and online operations through one connected platform.
+
+IMPORTANT: This is an upgrade to an existing application. Do not rebuild Insight POS from scratch.
+
+Inspect the existing architecture, database, authentication, inventory, subscriptions, payment integrations and business management functionality before implementing anything.
+
+Preserve existing functionality.
+
+==================================================
+PART 1: INDEPENDENT SUBSCRIPTION AND ACCESS CONTROL
+==================================================
+
+Insight Online must operate as an independent paid subscription.
+
+SUBSCRIPTION PRICE:
+
+KSh 3,000 per month per business.
+
+IMPORTANT MULTI-BRANCH SUBSCRIPTION RULE:
+
+ONE BUSINESS = ONE INSIGHT ONLINE SUBSCRIPTION.
+
+A single KSh 3,000 monthly subscription must cover ALL branches belonging to that business.
+
+For example:
+
+Business: Revival Supermarket
+
+Branches:
+- Nairobi Branch.
+- Meru Branch.
+- Thika Branch.
+- Embu Branch.
+- Nakuru Branch.
+
+The business pays KSh 3,000 monthly, not KSh 3,000 per branch.
+
+There must be no additional Insight Online subscription charge for branches belonging to the same registered business.
+
+The subscription must be associated with the parent business account, not individual branches.
+
+All branches under that business inherit the parent's subscription status.
+
+A newly created branch belonging to an already subscribed business should automatically gain access to the applicable Insight Online functionality.
+
+If a branch is transferred to another business account, subscription access must be reassessed.
+
+SUBSCRIPTION ENTRY POINT:
+
+Introduce INSIGHT ONLINE inside the existing SWITCH BUSINESS interface.
+
+It must be visible and clickable even when the business has not subscribed.
+
+When clicked by an unsubscribed business, display a professional subscription landing page.
+
+Show:
+- Insight Online introduction.
+- Benefits.
+- Features.
+- Subscription price.
+- KSh 3,000/month.
+- Subscribe button.
+- Payment status.
+- Subscription expiry information.
+
+Before successful payment, lock the actual Insight Online management functionality.
+
+Do not allow access through manually entered URLs or frontend manipulation.
+
+Implement backend subscription verification.
+
+SUBSCRIPTION STATUS:
+
+- Inactive.
+- Pending.
+- Active.
+- Expired.
+- Payment failed.
+- Suspended.
+
+Support M-Pesa payments using the existing payment infrastructure where possible.
+
+Subscription activation must depend on verified backend payment confirmation.
+
+Implement:
+- Subscription renewal.
+- Expiry reminders.
+- Payment history.
+- Transaction references.
+- Automatic expiry handling.
+- Subscription restoration after successful renewal.
+
+When the subscription expires:
+- Stop accepting new online orders.
+- Lock storefront management and new online selling functionality.
+- Preserve existing business records.
+- Preserve historical orders.
+- Allow authorized access to pending orders for fulfilment and customer support.
+- Keep physical POS functionality fully operational.
+
+==================================================
+PART 2: MULTI-BRANCH BUSINESS ARCHITECTURE
+==================================================
+
+This is one of the most important requirements.
+
+Insight Online must be designed for businesses operating one or multiple branches.
+
+Create a centralized business management architecture.
+
+BUSINESS OWNER DASHBOARD:
+
+The owner should have a central dashboard showing all branches.
+
+Include:
+
+- Total branches.
+- Total online orders.
+- Orders per branch.
+- Total online revenue.
+- Branch performance.
+- Branch inventory availability.
+- Pending orders.
+- Completed orders.
+- Delivery performance.
+- Pickup performance.
+
+BRANCH MANAGEMENT:
+
+Allow authorized users to:
+
+- Register branches.
+- Edit branch details.
+- Set branch locations.
+- Add branch contact information.
+- Set operating hours.
+- Configure branch availability.
+- Manage branch employees.
+- Assign branch permissions.
+- View branch-specific reports.
+
+Every branch must have:
+
+- Unique branch ID.
+- Business ID.
+- Name.
+- Address.
+- GPS coordinates.
+- Contact details.
+- Operating hours.
+- Stock records.
+- Fulfilment settings.
+- Availability status.
+
+A branch must never be treated as an independent business for subscription billing.
+
+BRANCH-SPECIFIC INVENTORY:
+
+Maintain separate inventory records for each branch.
+
+For example:
+
+Product: Cement 50kg
+
+Nairobi:
+- 100 bags.
+
+Meru:
+- 45 bags.
+
+Thika:
+- 80 bags.
+
+The system must know exactly where each product is available.
+
+Do not incorrectly combine stock across branches.
+
+==================================================
+PART 3: ONLINE STOREFRONT
+==================================================
+
+Every subscribed business must receive its own online storefront.
+
+Generate a unique public URL for each business.
+
+Example:
+
+insightonline.com/store/business-name
+
+The storefront must represent the entire business, not just one branch.
+
+Customers should be able to browse products available across the business's participating branches.
+
+STOREFRONT FEATURES:
+
+- Business name.
+- Logo.
+- Cover image.
+- Homepage banners.
+- Product categories.
+- Product catalogue.
+- Product descriptions.
+- Product images.
+- Prices.
+- Product availability.
+- Featured products.
+- Promotional products.
+- Business contact information.
+- Opening hours.
+- Store policies.
+- Location information.
+
+Allow business owners to customize the storefront without programming knowledge.
+
+Include:
+- Colour customization.
+- Layout options.
+- Homepage sections.
+- Featured product placement.
+- Promotional banners.
+- Business descriptions.
+
+Provide category-specific storefront templates.
+
+A pharmacy should have an appropriate pharmacy interface.
+
+A hardware shop should have an appropriate hardware interface.
+
+A beauty shop should have an appropriate beauty interface.
+
+A supermarket should have an appropriate mart interface.
+
+Allow owners to preview changes before publishing.
+
+==================================================
+PART 4: PRODUCT MANAGEMENT
+==================================================
+
+Integrate directly with the existing Insight POS product and inventory database.
+
+Do not create duplicate product records unnecessarily.
+
+Allow businesses to publish existing products online.
+
+Support:
+
+- Product names.
+- Descriptions.
+- Multiple images.
+- Product categories.
+- Brands.
+- Product specifications.
+- Product variants.
+- Sizes.
+- Colours.
+- Models.
+- Units of measurement.
+- Product bundles.
+- Related products.
+- Featured products.
+- Product availability.
+- Promotional prices.
+
+Support appropriate units for different businesses.
+
+Examples:
+
+Hardware:
+- Bags.
+- Pieces.
+- Metres.
+- Kilograms.
+- Litres.
+
+Supermarkets:
+- Packets.
+- Bottles.
+- Cartons.
+- Kilograms.
+
+Beauty:
+- Sizes.
+- Shades.
+- Brands.
+- Variants.
+
+Product prices must synchronize with Insight POS.
+
+When an authorized user updates a product's selling price in the POS, the storefront should reflect the change.
+
+Where branch-specific pricing is supported, clearly communicate the applicable price and selected fulfilment branch.
+
+==================================================
+PART 5: CUSTOMER EXPERIENCE AND ACCOUNTS
+==================================================
+
+Customers must be able to shop without installing Insight POS.
+
+They should access storefronts through ordinary web browsers.
+
+Support:
+
+- Customer registration.
+- Customer login.
+- Password recovery.
+- Guest checkout.
+- Customer profiles.
+- Saved addresses.
+- Order history.
+- Favourite products.
+- Order tracking.
+- Communication preferences.
+
+Do not force customers to register before purchasing.
+
+Allow existing POS customers to be matched with online customer profiles using verified information where safe.
+
+Maintain proper business-level customer data isolation.
+
+==================================================
+PART 6: SHOPPING CART AND CHECKOUT
+==================================================
+
+Create a complete shopping cart system.
+
+Customers must be able to:
+
+- Add products.
+- Remove products.
+- Change quantities.
+- View product prices.
+- View subtotals.
+- View discounts.
+- View delivery charges.
+- View final payable amounts.
+- Apply coupon codes.
+- Save carts.
+- Resume previous carts.
+
+Revalidate stock availability and prices during checkout.
+
+Prevent customers from purchasing unavailable products.
+
+Implement protection against duplicate order submissions.
+
+Display a complete order summary before confirmation.
+
+==================================================
+PART 7: INTELLIGENT BRANCH SELECTION
+==================================================
+
+Implement intelligent branch discovery and selection.
+
+This feature is central to the Insight Online experience.
+
+A customer should not have to guess which branch can serve them.
+
+When customers open a business storefront, allow them to:
+
+1. Share their current location, with permission.
+2. Enter their town, estate or area manually.
+3. Enter an address.
+4. Search for a nearby branch.
+5. View available branches on a map.
+
+Use GPS coordinates where the customer gives permission.
+
+Do not require GPS. Always provide manual location entry.
+
+The system should calculate approximate distances between the customer and available branches.
+
+Display branches with:
+
+- Branch name.
+- Approximate distance.
+- Address.
+- Operating hours.
+- Available stock.
+- Estimated collection readiness.
+- Delivery availability.
+
+Recommend the nearest suitable branch based on:
+
+- Distance.
+- Product availability.
+- Operating hours.
+- Branch fulfilment capacity.
+- Customer's selected fulfilment method.
+
+Allow customers to override the recommendation and select another eligible branch.
+
+For multiple products, the system should first attempt to fulfil the complete order from one branch.
+
+If no single branch has all the products, offer alternatives:
+
+- Select another branch with all items.
+- Split the order across branches, where the business allows it.
+- Remove unavailable items.
+
+Never silently split an order or introduce unexpected additional delivery charges.
+
+Display the final fulfilment arrangement and charges before payment.
+
+==================================================
+PART 8: PICKUP STATION MANAGEMENT
+==================================================
+
+Allow businesses to establish multiple pickup stations.
+
+A pickup station may be:
+
+- An existing business branch.
+- A designated collection point.
+- An approved partner collection location.
+
+Each pickup station should have:
+
+- Station name.
+- Physical address.
+- GPS coordinates.
+- Contact information.
+- Operating hours.
+- Availability.
+- Collection instructions.
+
+CUSTOMER PICKUP EXPERIENCE:
+
+During checkout:
+
+1. The customer chooses pickup.
+2. The system identifies nearby pickup stations.
+3. It displays stations sorted by proximity.
+4. The customer sees the distance to each station.
+5. The customer sees whether the selected products can be fulfilled there.
+6. The customer selects their preferred station.
+
+Where location permission is granted, recommend the closest eligible station.
+
+Where GPS is unavailable, allow manual area or town selection.
+
+IMPORTANT:
+
+The nearest station is not automatically the correct station if it cannot fulfil the order.
+
+Recommend the nearest station that has access to the required stock and can meet the expected collection time.
+
+Allow businesses to configure which branches supply individual pickup stations.
+
+SUPPORT:
+
+- Pickup confirmation.
+- Collection reference numbers.
+- Secure collection codes.
+- Pickup notifications.
+- Collection verification.
+- Collection history.
+
+Only authorized employees should release orders.
+
+==================================================
+PART 9: DELIVERY MANAGEMENT
+==================================================
+
+Allow businesses to deliver products directly to customers.
+
+Support:
+
+- Delivery zones.
+- Delivery charges.
+- Free delivery thresholds.
+- Minimum order values.
+- Estimated delivery times.
+- Delivery instructions.
+- Delivery personnel assignment.
+- Delivery status tracking.
+
+Allow businesses to operate their own delivery teams.
+
+Create delivery management screens for authorized employees.
+
+Show:
+
+- Pending deliveries.
+- Assigned deliveries.
+- In-progress deliveries.
+- Completed deliveries.
+- Failed deliveries.
+
+Allow secure delivery confirmation.
+
+Keep delivery charges separate from product prices.
+
+Prepare the architecture for future integration with independent delivery companies.
+
+==================================================
+PART 10: CENTRALIZED ORDER MANAGEMENT
+==================================================
+
+Create a centralized order management dashboard for the entire business.
+
+The owner should see orders from all branches.
+
+Provide filters for:
+
+- Branch.
+- Order date.
+- Order status.
+- Fulfilment method.
+- Payment status.
+- Customer.
+- Order reference.
+
+Order statuses:
+
+- Pending.
+- Awaiting payment.
+- Confirmed.
+- Processing.
+- Being prepared.
+- Ready for pickup.
+- Out for delivery.
+- Completed.
+- Cancelled.
+- Return requested.
+- Refunded.
+
+Allow branch employees to access only orders assigned to their branch, subject to permissions.
+
+Allow the owner and authorized administrators to monitor all branches.
+
+Prevent two branches from independently processing the same order.
+
+==================================================
+PART 11: PAYMENTS
+==================================================
+
+Support configurable customer payment methods.
+
+Include:
+
+- M-Pesa STK Push.
+- Cash on pickup.
+- Cash on delivery.
+- Other configured payment gateways.
+
+Use existing Insight POS payment integrations where appropriate.
+
+Customer payments must be separate from the Insight Online subscription payment.
+
+Maintain:
+
+- Payment references.
+- Transaction records.
+- Payment status.
+- Amount paid.
+- Payment method.
+- Refund history.
+
+Do not mark an order as paid without verified payment confirmation.
+
+Support partial payments only if properly configured by the business.
+
+Implement idempotent payment processing to prevent duplicate transactions.
+
+==================================================
+PART 12: PROMOTIONS AND DISCOUNTS
+==================================================
+
+Create a promotional management module.
+
+Support:
+
+- Percentage discounts.
+- Fixed amount discounts.
+- Buy-one-get-one offers.
+- Bulk purchase discounts.
+- Promotional bundles.
+- First-purchase discounts.
+- Coupon codes.
+- Limited-time promotions.
+- Category-specific discounts.
+
+Allow scheduling.
+
+Support minimum purchase amounts and usage restrictions.
+
+==================================================
+PART 13: CUSTOMER LOYALTY
+==================================================
+
+Introduce an optional customer loyalty system.
+
+Businesses should configure:
+
+- Points earned.
+- Redemption values.
+- Reward thresholds.
+- Membership levels.
+- Special discounts.
+
+Synchronize eligible online and physical POS purchases.
+
+Prevent duplicate points.
+
+==================================================
+PART 14: CUSTOMER RELATIONSHIP MANAGEMENT
+==================================================
+
+Provide business-level customer management.
+
+Display:
+
+- Customer name.
+- Phone number.
+- Email.
+- Purchase history.
+- Total spending.
+- Order frequency.
+- Favourite products.
+- Customer status.
+
+Allow businesses to identify repeat customers and understand purchasing patterns.
+
+Include consent-based marketing communication.
+
+==================================================
+PART 15: ABANDONED CART RECOVERY
+==================================================
+
+Track abandoned shopping carts.
+
+Allow businesses to identify recoverable abandoned carts.
+
+Where customers have provided appropriate contact details and consent:
+
+- Send reminders.
+- Provide cart recovery links.
+- Track recovered purchases.
+- Measure abandoned cart recovery performance.
+
+Avoid excessive messaging.
+
+==================================================
+PART 16: RETURNS, REFUNDS AND CANCELLATIONS
+==================================================
+
+Customers should be able to request:
+
+- Order cancellation.
+- Product returns.
+- Exchanges.
+- Refunds.
+- Reporting damaged or incorrect goods.
+
+Allow customers to submit photographs and descriptions.
+
+Businesses should manage requests through a dedicated dashboard.
+
+Record all decisions and reasons.
+
+Only restore stock after returned products have been physically received and verified.
+
+Preserve complete financial and inventory histories.
+
+==================================================
+PART 17: NOTIFICATIONS AND COMMUNICATION
+==================================================
+
+Support integrations with:
+
+- WhatsApp Business Platform.
+- SMS providers.
+- Email providers.
+- In-app notifications.
+
+Notify customers about:
+
+- Order confirmation.
+- Payment confirmation.
+- Preparation.
+- Pickup readiness.
+- Delivery.
+- Cancellation.
+- Refunds.
+
+Notify business employees about incoming orders.
+
+Allow configurable notification templates.
+
+Do not pretend external services are operational until their credentials and integrations have been configured and tested.
+
+==================================================
+PART 18: CUSTOMER SUPPORT
+==================================================
+
+Provide a customer support interface.
+
+Customers should be able to:
+
+- Submit enquiries.
+- Ask product questions.
+- Report order problems.
+- Request assistance.
+- Contact the business.
+
+Provide a support dashboard for employees.
+
+Support WhatsApp contact links and other configured communication methods.
+
+==================================================
+PART 19: ANALYTICS AND REPORTING
+==================================================
+
+Create a comprehensive Insight Online analytics dashboard.
+
+BUSINESS-WIDE REPORTS:
+
+- Total online revenue.
+- Total online orders.
+- Average order value.
+- Online conversion rate.
+- Best-selling products.
+- Best-performing categories.
+- New customers.
+- Returning customers.
+- Abandoned carts.
+- Refund rates.
+- Cancellation rates.
+- Delivery performance.
+- Pickup performance.
+
+BRANCH REPORTS:
+
+- Revenue by branch.
+- Orders by branch.
+- Best-performing branch.
+- Branch fulfilment performance.
+- Branch inventory availability.
+- Branch-specific customer activity.
+
+Allow date filters and CSV/Excel exports.
+
+Compare physical and online sales.
+
+Prevent double-counting.
+
+==================================================
+PART 20: MARKETING AND SEARCH ENGINE OPTIMIZATION
+==================================================
+
+Make storefronts discoverable through search engines.
+
+Implement:
+
+- SEO-friendly URLs.
+- Product metadata.
+- Page titles.
+- Meta descriptions.
+- Sitemap generation.
+- Social media sharing previews.
+- Structured product data.
+- Mobile optimization.
+- Fast image loading.
+
+Allow customers to share product and storefront links through WhatsApp and social media.
+
+Prepare for custom domains in the future.
+
+==================================================
+PART 21: BUSINESS-SPECIFIC STOREFRONT INTELLIGENCE
+==================================================
+
+Adapt storefronts and product presentation to the business category.
+
+HARDWARE:
+
+- Building materials.
+- Roofing.
+- Plumbing.
+- Electrical products.
+- Tools.
+- Construction supplies.
+
+PHARMACY:
+
+- Medicines.
+- Personal care.
+- Medical supplies.
+- Health products.
+
+Implement applicable restrictions for prescription-only and other regulated products. Do not allow unlawful online sales or dispensing.
+
+BEAUTY:
+
+- Cosmetics.
+- Skincare.
+- Hair products.
+- Beauty accessories.
+- Product shades and sizes.
+
+MART:
+
+- Groceries.
+- Household products.
+- Drinks.
+- Food items.
+- Daily essentials.
+
+Ensure category-specific product attributes, workflows and compliance requirements.
+
+==================================================
+PART 22: STAFF AND PERMISSIONS
+==================================================
+
+Integrate with existing Insight POS user management.
+
+Allow permissions for:
+
+- Viewing online orders.
+- Processing orders.
+- Managing products.
+- Managing promotions.
+- Managing deliveries.
+- Managing pickup stations.
+- Viewing reports.
+- Managing returns.
+
+Support branch-specific employee access.
+
+A branch employee must not automatically gain access to all business branches.
+
+The business owner should retain centralized administrative control.
+
+==================================================
+PART 23: INVENTORY SYNCHRONIZATION
+==================================================
+
+This is a critical architectural requirement.
+
+Insight Online and physical Insight POS must share the same inventory infrastructure.
+
+When a product is sold physically:
+
+- Update the corresponding branch inventory.
+- Update online availability.
+
+When an online order is confirmed:
+
+- Reserve or deduct stock appropriately.
+- Update branch inventory.
+- Record the stock movement.
+
+When an order is cancelled:
+
+- Release reservations or restore deducted stock appropriately.
+- Prevent duplicate restoration.
+
+Implement safe concurrent inventory updates.
+
+Use appropriate database transactions and locking.
+
+Prevent overselling.
+
+Maintain complete stock movement histories.
+
+==================================================
+PART 24: FUTURE MARKETPLACE READINESS
+==================================================
+
+Although the initial implementation gives every business its own independent online storefront, architect the system to support a future centralized INSIGHT MARKETPLACE.
+
+Future marketplace capabilities should include:
+
+- Customers discovering multiple businesses.
+- Searching across businesses.
+- Comparing products.
+- Comparing prices.
+- Discovering nearby stores.
+- Shopping from multiple merchants.
+- Merchant profiles.
+- Marketplace promotions.
+
+Do not implement a complicated multi-merchant checkout unless required for the initial launch.
+
+Build the underlying architecture so that this expansion is possible without rebuilding the platform.
+
+==================================================
+PART 25: FUTURE DELIVERY NETWORK
+==================================================
+
+Prepare the architecture for a future Insight Delivery Network.
+
+Potential capabilities:
+
+- Independent rider registration.
+- Delivery partner accounts.
+- Delivery assignment.
+- Delivery tracking.
+- Delivery fees.
+- Delivery confirmation.
+- Partner performance records.
+
+The initial version should support the business's own delivery personnel.
+
+Do not introduce an unnecessary external delivery dependency.
+
+==================================================
+PART 26: FUTURE INSIGHT BUSINESS WALLET
+==================================================
+
+Prepare the payment architecture for a future Insight Business Wallet.
+
+Potential capabilities:
+
+- Business payment collections.
+- Transaction histories.
+- Settlement records.
+- Refund records.
+- Reconciliation.
+- Branch-level financial reporting.
+
+Do not represent this future wallet as an operational financial service unless the necessary regulated infrastructure is implemented.
+
+==================================================
+PART 27: SECURITY, PRIVACY AND DATA PROTECTION
+==================================================
+
+Implement:
+
+- Secure authentication.
+- Role-based access.
+- Business-level data isolation.
+- Branch-level permissions.
+- Rate limiting.
+- Input validation.
+- Secure payment verification.
+- Protection against duplicate transactions.
+- Audit logs.
+- Secure customer data storage.
+- Session management.
+- Appropriate backups.
+
+Respect applicable Kenyan data protection requirements, including the Data Protection Act.
+
+Provide appropriate consent and customer data management controls.
+
+==================================================
+PART 28: PERFORMANCE AND MOBILE EXPERIENCE
+==================================================
+
+The customer storefront must work smoothly on:
+
+- Android.
+- iPhone.
+- Tablets.
+- Desktop computers.
+
+Optimize:
+
+- Product image loading.
+- Search.
+- Pagination.
+- Database queries.
+- Caching.
+- Checkout.
+- Responsive layouts.
+
+Support customers with unstable internet connections where practical.
+
+Never compromise payment verification or transaction integrity for offline convenience.
+
+==================================================
+PART 29: FINAL SUBSCRIPTION AND BUSINESS RULES
+==================================================
+
+These rules are mandatory.
+
+1. Insight Online costs KSh 3,000 per month per registered business.
+
+2. One subscription covers all branches belonging to that business.
+
+3. There must be no per-branch subscription charge.
+
+4. New branches automatically inherit their parent's active subscription.
+
+5. Branch inventory and operational records remain separate.
+
+6. Business owners receive centralized control.
+
+7. Branch employees receive appropriately restricted access.
+
+8. Customers can select their preferred branch or pickup station.
+
+9. The system should recommend the nearest eligible pickup station using distance, stock availability and operating hours.
+
+10. Customers must be allowed to enter their location manually.
+
+11. Insight Online must use the existing Insight POS product and inventory infrastructure.
+
+12. Online and physical sales must synchronize correctly.
+
+13. Subscription expiry must not destroy historical data.
+
+14. Physical POS operations must continue even when Insight Online expires.
+
+15. Payment verification must happen on the backend.
+
+==================================================
+PART 30: IMPLEMENTATION AND QUALITY ASSURANCE
+==================================================
+
+Before making changes:
+
+1. Inspect the existing application.
+2. Inspect the database schema.
+3. Inspect authentication and authorization.
+4. Inspect subscription management.
+5. Inspect M-Pesa integration.
+6. Inspect inventory and branch management.
+7. Inspect existing reporting.
+8. Identify existing functionality that can be reused.
+
+Implement incrementally.
+
+Do not break existing Insight POS functionality.
+
+Do not replace working components unnecessarily.
+
+Do not create duplicate database structures.
+
+Do not use mock data as a substitute for production functionality.
+
+Use real persistent database operations.
+
+Implement proper error handling and loading states.
+
+TEST THE FOLLOWING:
+
+A. Subscription:
+- Unsubscribed business sees locked Insight Online.
+- Business pays KSh 3,000.
+- Payment is verified.
+- All existing branches gain access.
+- Newly created branches inherit access.
+- Expired subscription locks online selling.
+- Physical POS remains operational.
+
+B. Inventory:
+- Physical sale updates online availability.
+- Online sale updates branch inventory.
+- Concurrent purchases do not oversell.
+- Cancelled orders release stock correctly.
+
+C. Branch selection:
+- Customer shares location.
+- System identifies nearby branches.
+- System calculates approximate distances.
+- System checks stock availability.
+- System recommends the nearest eligible branch.
+- Customer can select another eligible branch.
+
+D. Pickup:
+- Customer views available pickup stations.
+- Stations are sorted by proximity.
+- Customer selects a station.
+- Collection code is generated.
+- Employee verifies collection.
+
+E. Delivery:
+- Customer selects delivery.
+- Delivery charges are calculated.
+- Business receives the order.
+- Delivery is assigned.
+- Customer receives status updates.
+
+F. Payments:
+- M-Pesa payment succeeds.
+- Failed payment does not mark an order paid.
+- Duplicate callbacks do not duplicate transactions.
+- Refunds are properly recorded.
+
+G. Multi-branch operations:
+- Owner sees all branches.
+- Employees see authorized branches.
+- Orders are assigned correctly.
+- Branch reports remain accurate.
+- One business subscription covers all branches.
+
+H. Customer experience:
+- Customer browses products.
+- Adds products to cart.
+- Checks out as a guest.
+- Selects fulfilment.
+- Pays.
+- Tracks the order.
+- Receives the products.
+
+==================================================
+FINAL PRODUCT VISION
+==================================================
+
+INSIGHT ONLINE must become a comprehensive multi-branch e-commerce platform operating within the Insight POS ecosystem.
+
+A business should be able to operate multiple physical branches and one unified online storefront.
+
+The owner should manage the entire business from a central dashboard.
+
+Customers should be able to discover products, browse prices, select quantities, place orders, pay online and choose convenient collection or delivery.
+
+The system should intelligently recommend the nearest suitable branch or pickup station based on the customer's location, product availability and operational conditions.
+
+Every branch must maintain accurate stock records while sharing the same parent business identity and subscription.
+
+The KSh 3,000 monthly Insight Online subscription must cover the entire business, regardless of the number of branches.
+
+Build this as a reliable, scalable and commercially viable product.
+
+The finished result should feel like a professional e-commerce platform, not an ordinary POS module with a shopping cart attached.
