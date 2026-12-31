@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -8,7 +9,7 @@ import nodemailer from 'nodemailer';
 import { createBillingRouter } from './server/billingRouter.ts';
 import { createInsightOnlineRouter } from './server/insightOnlineRouter.ts';
 import { BillingNotFoundError } from './server/billingStore.ts';
-import type { AuthedRequest } from './server/firebaseAuth.ts';
+import { createFirebaseAuthMiddleware, type AuthedRequest } from './server/firebaseAuth.ts';
 import { dispatchSaleToEtims, type EtimsCredentialsInput, testEtimsConnection } from './server/etimsService.ts';
 import { normalizePlanId, PLAN_CATALOG } from './src/lib/subscriptionPolicy.ts';
 import {
@@ -130,7 +131,7 @@ app.use('/api/mpesa/stkquery', gatewayProxyRateLimit);
 app.use('/api/mpesa/sandbox', gatewayProxyRateLimit);
 app.use('/api/etims', gatewayProxyRateLimit);
 
-const OWNER_BILLING_MPESA = '+254 713289710';
+const requireFirebaseAuth = createFirebaseAuthMiddleware();
 
 const billingBundle = createBillingRouter();
 app.use(billingBundle.router);
@@ -157,6 +158,140 @@ interface DarajaInput {
   passkey?: string;
   callbackUrl?: string;
 }
+
+interface StoredBusinessDaraja extends DarajaInput {
+  businessId: string;
+  updatedByUid: string;
+  updatedAt: string;
+}
+
+const BUSINESS_MPESA_FILE = path.join(process.cwd(), 'data', 'business-mpesa.enc');
+const BUSINESS_MPESA_KEY = crypto
+  .createHash('sha256')
+  .update(process.env.BILLING_TOKEN_SECRET?.trim() || crypto.randomBytes(32))
+  .digest();
+const businessMpesaCache = new Map<string, StoredBusinessDaraja>();
+
+function sanitizeBusinessKey(raw: unknown): string {
+  const clean = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  return clean.slice(0, 80) || 'default_pharmacy';
+}
+
+function loadBusinessMpesaStore(): void {
+  try {
+    if (!fs.existsSync(BUSINESS_MPESA_FILE)) return;
+    const raw = fs.readFileSync(BUSINESS_MPESA_FILE, 'utf8');
+    const [ivHex, tagHex, dataHex] = raw.split(':');
+    if (!ivHex || !tagHex || !dataHex) return;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      BUSINESS_MPESA_KEY,
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as Record<string, StoredBusinessDaraja>;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object') businessMpesaCache.set(k, v);
+    }
+  } catch {
+    // Ignore unreadable encrypted store (e.g., rotated secret)
+  }
+}
+
+function persistBusinessMpesaStore(): void {
+  try {
+    if (!process.env.BILLING_TOKEN_SECRET?.trim()) {
+      // Keep purely in memory when no persistent encryption secret is configured.
+      return;
+    }
+    const dir = path.dirname(BUSINESS_MPESA_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const payload = JSON.stringify(Object.fromEntries(businessMpesaCache.entries()));
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', BUSINESS_MPESA_KEY, iv);
+    const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    fs.writeFileSync(
+      BUSINESS_MPESA_FILE,
+      `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`,
+      { mode: 0o600 }
+    );
+  } catch {
+    // Ignore write failure
+  }
+}
+
+loadBusinessMpesaStore();
+
+// Non-secret status endpoint so ANY staff member knows if STK Push is ready and sees the till number only.
+app.get('/api/business/mpesa/status', requireFirebaseAuth, (req: AuthedRequest, res) => {
+  const bizId = sanitizeBusinessKey(req.query.businessId);
+  const stored = businessMpesaCache.get(bizId);
+  const configured = Boolean(
+    stored?.consumerKey && stored?.consumerSecret && stored?.shortCode && stored?.passkey
+  );
+  res.json({
+    businessId: bizId,
+    configured,
+    stkEnabled: configured ? stored?.stkEnabled !== false : false,
+    transactionType:
+      stored?.transactionType === 'CustomerBuyGoodsOnline'
+        ? 'CustomerBuyGoodsOnline'
+        : 'CustomerPayBillOnline',
+    tillNumber:
+      stored?.transactionType === 'CustomerBuyGoodsOnline'
+        ? stored?.tillNumber || ''
+        : stored?.shortCode || '',
+  });
+});
+
+app.post('/api/business/mpesa/config', requireFirebaseAuth, (req: AuthedRequest, res) => {
+  const user = req.firebaseUser!;
+  const body = (req.body || {}) as DarajaInput & { businessId?: string };
+  const bizId = sanitizeBusinessKey(body.businessId);
+  const record: StoredBusinessDaraja = {
+    businessId: bizId,
+    stkEnabled: Boolean(body.stkEnabled),
+    darajaEnv: body.darajaEnv === 'production' ? 'production' : 'sandbox',
+    transactionType:
+      body.transactionType === 'CustomerBuyGoodsOnline'
+        ? 'CustomerBuyGoodsOnline'
+        : 'CustomerPayBillOnline',
+    shortCode: String(body.shortCode || '').trim().slice(0, 30),
+    tillNumber: String(body.tillNumber || '').trim().slice(0, 30),
+    consumerKey: String(body.consumerKey || '').trim().slice(0, 200),
+    consumerSecret: String(body.consumerSecret || '').trim().slice(0, 200),
+    passkey: String(body.passkey || '').trim().slice(0, 240),
+    callbackUrl: String(body.callbackUrl || '').trim().slice(0, 240),
+    updatedByUid: user.uid,
+    updatedAt: new Date().toISOString(),
+  };
+  businessMpesaCache.set(bizId, record);
+  persistBusinessMpesaStore();
+  res.json({
+    ok: true,
+    businessId: bizId,
+    configured: Boolean(
+      record.consumerKey && record.consumerSecret && record.shortCode && record.passkey
+    ),
+    stkEnabled: record.stkEnabled,
+    tillNumber:
+      record.transactionType === 'CustomerBuyGoodsOnline'
+        ? record.tillNumber || ''
+        : record.shortCode || '',
+  });
+});
+
+app.delete('/api/business/mpesa/config', requireFirebaseAuth, (req: AuthedRequest, res) => {
+  const bizId = sanitizeBusinessKey(req.query.businessId);
+  businessMpesaCache.delete(bizId);
+  persistBusinessMpesaStore();
+  res.json({ ok: true, businessId: bizId });
+});
 
 function normalizeKenyanPhone(phone: string): string {
   const digits = phone.replace(/\D/g, '');
@@ -700,7 +835,6 @@ app.post('/api/email/send', async (req, res) => {
 app.get('/api/paystack/config', (_req, res) => {
   res.json({
     configured: Boolean(process.env.PAYSTACK_SECRET_KEY?.trim()),
-    ownerMpesa: OWNER_BILLING_MPESA,
   });
 });
 
@@ -715,7 +849,7 @@ app.post('/api/paystack/initialize', async (req, res) => {
   if (!secretKey) {
     res.status(400).json({
       configured: false,
-      error: 'Paystack key not configured. Set PAYSTACK_SECRET_KEY or pay via M-Pesa +254 713289710.',
+      error: 'Paystack gateway is not configured on this server. Use M-Pesa STK Push instead.',
     });
     return;
   }
@@ -1479,17 +1613,26 @@ app.post('/api/mpesa/sandbox/simulate-callback', async (req, res) => {
 });
 
 app.post('/api/mpesa/stkpush', async (req, res) => {
-  const { phone, amount, accountReference, transactionDesc, daraja } = (req.body || {}) as {
+  const { phone, amount, accountReference, transactionDesc, daraja, businessId } = (req.body || {}) as {
     phone?: string;
     amount?: number;
     accountReference?: string;
     transactionDesc?: string;
     daraja?: DarajaInput;
+    businessId?: string;
   };
 
   const startedAt = Date.now();
-  if (daraja && daraja.stkEnabled === false) {
-    res.status(400).json({ error: 'M-Pesa STK Push is deactivated. Enable it in Settings.' });
+  const serverBizDaraja = businessId
+    ? businessMpesaCache.get(sanitizeBusinessKey(businessId))
+    : undefined;
+  const effectiveInput: DarajaInput | undefined =
+    daraja && (daraja.consumerKey || daraja.consumerSecret || daraja.shortCode || daraja.passkey)
+      ? daraja
+      : serverBizDaraja;
+
+  if (effectiveInput && effectiveInput.stkEnabled === false) {
+    res.status(400).json({ error: 'M-Pesa STK Push is deactivated. Ask the business owner to enable it.' });
     return;
   }
 
@@ -1505,7 +1648,7 @@ app.post('/api/mpesa/stkpush', async (req, res) => {
     return;
   }
 
-  const creds = resolveEffectiveDarajaCreds(daraja);
+  const creds = resolveEffectiveDarajaCreds(effectiveInput);
   const { consumerKey, consumerSecret, shortCode, tillNumber, passkey, env, transactionType } = creds;
   const partyB =
     transactionType === 'CustomerBuyGoodsOnline' && tillNumber ? tillNumber : shortCode;
@@ -1709,9 +1852,10 @@ app.post('/api/mpesa/stkpush', async (req, res) => {
 });
 
 app.post('/api/mpesa/stkquery', async (req, res) => {
-  const { checkoutRequestId, daraja } = (req.body || {}) as {
+  const { checkoutRequestId, daraja, businessId } = (req.body || {}) as {
     checkoutRequestId?: string;
     daraja?: DarajaInput;
+    businessId?: string;
   };
 
   const startedAt = Date.now();
@@ -1743,7 +1887,14 @@ app.post('/api/mpesa/stkquery', async (req, res) => {
     return;
   }
 
-  const creds = resolveEffectiveDarajaCreds(daraja);
+  const serverBizDaraja = businessId
+    ? businessMpesaCache.get(sanitizeBusinessKey(businessId))
+    : undefined;
+  const effectiveInput: DarajaInput | undefined =
+    daraja && (daraja.consumerKey || daraja.consumerSecret || daraja.shortCode || daraja.passkey)
+      ? daraja
+      : serverBizDaraja;
+  const creds = resolveEffectiveDarajaCreds(effectiveInput);
   const { consumerKey, consumerSecret, shortCode, passkey, env } = creds;
 
   if (!consumerKey || !consumerSecret || !shortCode || !passkey) {

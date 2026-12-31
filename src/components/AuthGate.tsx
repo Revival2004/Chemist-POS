@@ -11,6 +11,7 @@ import {
 } from 'firebase/auth';
 import {
   AlertCircle,
+  Building2,
   CheckCircle2,
   Clock,
   Eye,
@@ -24,9 +25,11 @@ import {
   ShieldCheck,
   Sun,
   UserPlus,
+  Users,
   WifiOff,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import { INDUSTRY_OPTIONS, type IndustryId } from '../lib/industryRegistry';
 import {
   getValidOfflineAuthCache,
   saveOfflineCredentialDigest,
@@ -35,6 +38,16 @@ import {
 import { StaffMember } from '../types/pharmacy';
 import { BrandLogo, InsightPosCircularEmblem } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+
+export const PENDING_BIZ_SIGNUP_KEY = 'insight_pending_biz_signup';
+export const PENDING_SIGNUP_MODE_KEY = 'insight_pending_signup_mode';
+
+export interface PendingBusinessSignupPayload {
+  ownerName: string;
+  businessName: string;
+  industryId: IndustryId;
+  phone?: string;
+}
 
 interface AuthGateProps {
   firebaseUser: User | null;
@@ -46,7 +59,11 @@ interface AuthGateProps {
   pendingInviteCode: string;
   prefillEmail: string;
   claimingInvite: boolean;
+  needsOnboarding?: boolean;
+  onboardingSubmitting?: boolean;
   onClaimInviteCode: (code: string) => Promise<{ ok: boolean; message: string }>;
+  onCreateSelfServeBusiness?: (payload: PendingBusinessSignupPayload) => Promise<{ ok: boolean; message?: string }>;
+  onRequestStaffAccess?: (inviteCode?: string) => Promise<{ ok: boolean; message?: string }>;
   onOfflineCachedLogin: (staff: StaffMember) => void;
   onToggleDarkMode: () => void;
 }
@@ -106,15 +123,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   pendingInviteCode,
   prefillEmail,
   claimingInvite,
+  needsOnboarding = false,
+  onboardingSubmitting = false,
   onClaimInviteCode,
+  onCreateSelfServeBusiness,
+  onRequestStaffAccess,
   onOfflineCachedLogin,
   onToggleDarkMode,
 }) => {
   const [authTab, setAuthTab] = useState<'signin' | 'signup'>(pendingInviteCode ? 'signup' : 'signin');
+  const [signupAccountType, setSignupAccountType] = useState<'business' | 'staff'>(
+    pendingInviteCode ? 'staff' : 'business'
+  );
   const [email, setEmail] = useState(prefillEmail || '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [businessName, setBusinessName] = useState('');
+  const [industryId, setIndustryId] = useState<IndustryId>('other');
   const [phone, setPhone] = useState('');
   const [inviteCode, setInviteCode] = useState(pendingInviteCode || '');
   const [showPassword, setShowPassword] = useState(false);
@@ -223,8 +249,36 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           setErrorMsg('Passwords do not match. Please re-enter your confirmation password.');
           return;
         }
-        if (inviteCode.trim()) {
-          localStorage.setItem('bluecross_pending_invite', inviteCode.trim().toUpperCase());
+        if (signupAccountType === 'business') {
+          if (businessName.trim().length < 2) {
+            setErrorMsg('Please enter your business name (at least 2 characters).');
+            return;
+          }
+          const bizPayload: PendingBusinessSignupPayload = {
+            ownerName: cleanName,
+            businessName: businessName.trim(),
+            industryId,
+            phone: cleanPhone || undefined,
+          };
+          try {
+            localStorage.setItem(PENDING_BIZ_SIGNUP_KEY, JSON.stringify(bizPayload));
+            localStorage.removeItem(PENDING_SIGNUP_MODE_KEY);
+            localStorage.removeItem('bluecross_pending_invite');
+          } catch {
+            // Ignore storage errors
+          }
+        } else {
+          try {
+            localStorage.removeItem(PENDING_BIZ_SIGNUP_KEY);
+            localStorage.setItem(PENDING_SIGNUP_MODE_KEY, 'staff');
+            if (inviteCode.trim()) {
+              localStorage.setItem('bluecross_pending_invite', inviteCode.trim().toUpperCase());
+            } else {
+              localStorage.removeItem('bluecross_pending_invite');
+            }
+          } catch {
+            // Ignore storage errors
+          }
         }
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         await updateProfile(cred.user, { displayName: cleanName });
@@ -238,7 +292,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         await saveOfflineCredentialDigest(cleanEmail, password);
         await sendEmailVerification(cred.user);
         setConfirmPassword('');
-        setInfoMsg('Account created! Check your email and click the verification link to sign in.');
+        setInfoMsg(
+          signupAccountType === 'business'
+            ? 'Account created! Verify your email link to launch your business immediately with an 8-day free trial.'
+            : 'Account created! Verify your email link to continue with your invite code or request Business Admin approval.'
+        );
       }
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
@@ -376,7 +434,196 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     );
   }
 
-  // Signed in & verified, awaiting Admin activation (or instant Invite Code claim)
+  // Verified brand-new user (e.g. Google Sign-In) chooses: Launch Business (8-Day Free Trial) vs Join as Staff
+  if (firebaseUser && firebaseUser.emailVerified && !staffProfile && needsOnboarding) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-7 sm:p-8 w-full max-w-lg space-y-5 shadow-sm">
+          <div>
+            <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-800 flex items-center justify-center text-blue-700 dark:text-blue-400 mb-4">
+              {signupAccountType === 'business' ? (
+                <Building2 className="w-5 h-5" />
+              ) : (
+                <Users className="w-5 h-5" />
+              )}
+            </div>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+              Welcome, {firebaseUser.displayName || firebaseUser.email?.split('@')[0]}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+              Start your own business instantly with an <strong>8-day free trial</strong>, or join an existing business as staff.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setSignupAccountType('business');
+                setErrorMsg(null);
+              }}
+              className={`py-2 px-3 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                signupAccountType === 'business'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Start My Business
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSignupAccountType('staff');
+                setErrorMsg(null);
+              }}
+              className={`py-2 px-3 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                signupAccountType === 'staff'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Join as Staff
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs">
+              {errorMsg}
+            </div>
+          )}
+
+          {signupAccountType === 'business' ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setErrorMsg(null);
+                if (businessName.trim().length < 2) {
+                  setErrorMsg('Please enter your business name.');
+                  return;
+                }
+                if (!onCreateSelfServeBusiness) return;
+                const res = await onCreateSelfServeBusiness({
+                  ownerName: fullName.trim() || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Owner',
+                  businessName: businessName.trim(),
+                  industryId,
+                  phone: phone.trim() || undefined,
+                });
+                if (!res.ok && res.message) setErrorMsg(res.message);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Business Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  placeholder="e.g. Uzima General Retail"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Business Type *
+                  </label>
+                  <select
+                    value={industryId}
+                    onChange={(e) => setIndustryId(e.target.value as IndustryId)}
+                    className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {INDUSTRY_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Phone Number (Optional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+254 7XX XXX XXX"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px]">
+                Instant access with an <strong>8-day free trial</strong> — no approval needed. After 8 days, renew inside Billing to continue.
+              </div>
+              <button
+                type="submit"
+                disabled={onboardingSubmitting || isOffline}
+                className="w-full py-2.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-semibold rounded-xl cursor-pointer"
+              >
+                {onboardingSubmitting ? 'Launching Your Business…' : 'Start 8-Day Free Trial'}
+              </button>
+            </form>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setErrorMsg(null);
+                if (!onRequestStaffAccess) return;
+                const res = await onRequestStaffAccess(inviteCode.trim() || undefined);
+                if (!res.ok && res.message) setErrorMsg(res.message);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Staff Invite Code (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={inviteCode}
+                  onChange={(e) => handleInviteChange(e.target.value)}
+                  placeholder="ONB-XXXXXX"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-num uppercase text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  With a valid invite code you join instantly. Without one, your Business Admin approves your account.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={onboardingSubmitting || isOffline}
+                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold rounded-xl cursor-pointer"
+              >
+                {onboardingSubmitting
+                  ? 'Submitting…'
+                  : inviteCode.trim()
+                  ? 'Activate with Invite Code'
+                  : 'Request Business Admin Approval'}
+              </button>
+            </form>
+          )}
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Signed in & verified staff, awaiting their Business Admin approval (or instant Invite Code claim)
   if (firebaseUser && staffProfile && !staffProfile.active) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
@@ -385,9 +632,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-700 dark:text-amber-400 mb-4">
               <Clock className="w-5 h-5" />
             </div>
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Account Pending Activation</h1>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Waiting for Business Admin Approval</h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
-              <span className="font-semibold text-slate-900 dark:text-slate-100">{firebaseUser.email}</span> awaits Business Admin approval or a Staff Invite Code.
+              <span className="font-semibold text-slate-900 dark:text-slate-100">{firebaseUser.email}</span> is registered as a staff member and awaits your Business Admin&apos;s approval or a Staff Invite Code.
             </p>
           </div>
 
@@ -464,7 +711,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <BrandLogo size="lg" />
               <div>
                 <div className="text-lg font-bold tracking-tight font-display">Insight POS</div>
-                <div className="text-xs text-blue-200">INSIGHT HEALTH · Multi-Industry Cloud</div>
+                <div className="text-xs text-blue-200">Multi-Industry Cloud</div>
               </div>
             </div>
 
@@ -610,35 +857,104 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
           <form onSubmit={handleEmailAuth} className="space-y-3 text-xs">
             {authTab === 'signup' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Full Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoComplete="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Jane Wanjiku"
-                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
+              <>
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSignupAccountType('business');
+                      setErrorMsg(null);
+                    }}
+                    className={`py-2 px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      signupAccountType === 'business'
+                        ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    Start Business (8d Trial)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSignupAccountType('staff');
+                      setErrorMsg(null);
+                    }}
+                    className={`py-2 px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      signupAccountType === 'staff'
+                        ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Join as Staff
+                  </button>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Phone Number (Optional)
-                  </label>
-                  <input
-                    type="tel"
-                    autoComplete="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+254 7XX XXX XXX"
-                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="e.g. Jane Wanjiku"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Phone Number (Optional)
+                    </label>
+                    <input
+                      type="tel"
+                      autoComplete="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+254 7XX XXX XXX"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
                 </div>
-              </div>
+
+                {signupAccountType === 'business' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Business Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={businessName}
+                        onChange={(e) => setBusinessName(e.target.value)}
+                        placeholder="e.g. Uzima Retail"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Business Type *
+                      </label>
+                      <select
+                        value={industryId}
+                        onChange={(e) => setIndustryId(e.target.value as IndustryId)}
+                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      >
+                        {INDUSTRY_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
 
             <div>
@@ -743,18 +1059,20 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   )}
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Invite Code (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={inviteCode}
-                    onChange={(e) => handleInviteChange(e.target.value)}
-                    placeholder="ONB-XXXXXX"
-                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                </div>
+                {signupAccountType === 'staff' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Invite Code (Optional — or await Business Admin approval)
+                    </label>
+                    <input
+                      type="text"
+                      value={inviteCode}
+                      onChange={(e) => handleInviteChange(e.target.value)}
+                      placeholder="ONB-XXXXXX"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                )}
               </>
             )}
 
@@ -771,7 +1089,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 ? isOffline
                   ? 'Sign In Offline (Cached)'
                   : 'Sign In'
-                : 'Create Account & Send Verification'}
+                : signupAccountType === 'business'
+                ? 'Start 8-Day Free Trial & Verify Email'
+                : 'Register as Staff & Verify Email'}
             </button>
           </form>
 

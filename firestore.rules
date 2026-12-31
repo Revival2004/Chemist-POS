@@ -65,6 +65,52 @@ service cloud.firestore {
       return isCashierOrAbove() || isAccountant();
     }
 
+    // Root legacy workspace isolation: self-serve business owners & their staff
+    // operate inside /businesses/{businessId} and must NOT access root collections.
+    function isRootWorkspaceMember() {
+      return isBootstrapAdmin()
+        || (
+          isActiveStaff()
+          && (!('accountType' in staffData()) || staffData().accountType != 'business_owner')
+          && (!('businessId' in staffData()) || staffData().businessId == '' || staffData().businessId == 'default_pharmacy')
+        );
+    }
+
+    function isRootAdmin() {
+      return isBootstrapAdmin() || (isRootWorkspaceMember() && staffData().role == 'admin');
+    }
+
+    function isRootPharmacist() {
+      return isRootAdmin() || (isRootWorkspaceMember() && staffData().role == 'pharmacist');
+    }
+
+    function isRootCashierOrAbove() {
+      return isRootPharmacist() || (isRootWorkspaceMember() && staffData().role == 'cashier');
+    }
+
+    function isRootAccountant() {
+      return isRootWorkspaceMember() && staffData().role == 'accountant';
+    }
+
+    function isRootFinanceReader() {
+      return isRootPharmacist() || isRootAccountant();
+    }
+
+    function isRootAnyActiveRole() {
+      return isRootCashierOrAbove() || isRootAccountant();
+    }
+
+    function isTenantAdminOf(bizId) {
+      return isBootstrapAdmin()
+        || (
+          isAdmin()
+          && 'businessId' in staffData()
+          && staffData().businessId != ''
+          && staffData().businessId != 'default_pharmacy'
+          && staffData().businessId == bizId
+        );
+    }
+
     function isBoundedString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -84,7 +130,7 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidStaffMember(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'active', 'ppbLicense', 'inviteCode', 'branchId', 'branchName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'active', 'accountType', 'businessId', 'ppbLicense', 'inviteCode', 'branchId', 'branchName', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == uid
         && isBoundedString(data.email, 3, 160)
@@ -92,6 +138,8 @@ service cloud.firestore {
         && (!('photoUrl' in data) || (isBoundedString(data.photoUrl, 0, 65000) && (data.photoUrl == '' || data.photoUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$') || data.photoUrl.matches('^https://[^\\s]+$'))))
         && data.role in ['admin', 'pharmacist', 'accountant', 'cashier']
         && data.active is bool
+        && (!('accountType' in data) || data.accountType in ['business_owner', 'staff'])
+        && (!('businessId' in data) || isBoundedString(data.businessId, 0, 128))
         && (!('ppbLicense' in data) || isBoundedString(data.ppbLicense, 0, 60))
         && (!('inviteCode' in data) || isBoundedString(data.inviteCode, 0, 40))
         && (!('branchId' in data) || isBoundedString(data.branchId, 0, 128))
@@ -533,17 +581,37 @@ service cloud.firestore {
         && (!('expiresAt' in get(/databases/$(database)/documents/staffInvites/$(inviteCode)).data) || request.time < get(/databases/$(database)/documents/staffInvites/$(inviteCode)).data.expiresAt);
     }
 
-    // 1. Staff Directory & RBAC (PII isolated to owner or Admin)
+    // 1. Staff Directory & RBAC (PII isolated to owner, their business Admin, or Super Admin)
     match /staff/{uid} {
-      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(uid) && isSignedIn() && (
+        request.auth.uid == uid
+        || isRootAdmin()
+        || ('businessId' in existing() && isTenantAdminOf(existing().businessId))
+      );
+      allow list: if isRootAdmin() || (
+        isAdmin()
+        && 'businessId' in staffData()
+        && staffData().businessId != ''
+        && staffData().businessId != 'default_pharmacy'
+        && resource.data.businessId == staffData().businessId
+      );
       allow create: if isValidId(uid) && isSignedIn() && isValidStaffMember(incoming(), uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
+          isRootAdmin()
           || (isBootstrapAdmin() && request.auth.uid == uid && incoming().role == 'admin' && incoming().active == true)
           || (request.auth.uid == uid && 'inviteCode' in incoming() && incoming().active == true && hasMatchingPendingInvite(incoming().inviteCode, incoming().role))
+          || (
+            request.auth.uid == uid
+            && incoming().role == 'admin'
+            && incoming().active == true
+            && 'accountType' in incoming()
+            && incoming().accountType == 'business_owner'
+            && 'businessId' in incoming()
+            && isValidId(incoming().businessId)
+            && incoming().businessId != 'default_pharmacy'
+          )
           || (request.auth.uid == uid && incoming().role == 'cashier' && incoming().active == false)
         );
       allow update: if isValidId(uid) && isSignedIn() && isValidStaffMember(incoming(), uid)
@@ -551,22 +619,27 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'role', 'active', 'ppbLicense', 'branchId', 'branchName', 'updatedAt']))
+          (isRootAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'role', 'active', 'ppbLicense', 'branchId', 'branchName', 'businessId', 'updatedAt']))
+          ||
+          ('businessId' in existing() && isTenantAdminOf(existing().businessId) && incoming().businessId == existing().businessId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'role', 'active', 'ppbLicense', 'branchId', 'branchName', 'updatedAt']))
           ||
           (request.auth.uid == uid && isActiveStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']))
           ||
-          (request.auth.uid == uid && existing().active == false && 'inviteCode' in incoming() && incoming().active == true && hasMatchingPendingInvite(incoming().inviteCode, incoming().role) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'ppbLicense', 'inviteCode', 'updatedAt']))
+          (request.auth.uid == uid && existing().active == false && 'inviteCode' in incoming() && incoming().active == true && hasMatchingPendingInvite(incoming().inviteCode, incoming().role) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'ppbLicense', 'inviteCode', 'businessId', 'accountType', 'updatedAt']))
         );
-      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+      allow delete: if isValidId(uid) && uid != request.auth.uid && (
+        isRootAdmin()
+        || ('businessId' in existing() && isTenantAdminOf(existing().businessId))
+      );
     }
 
     // 2. Store Settings (Single doc 'store')
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && settingId == 'store' && (isAdmin() || isActiveStaff());
-      allow create: if isValidId(settingId) && settingId == 'store' && isAdmin()
+      allow get: if isValidId(settingId) && settingId == 'store' && (isRootAdmin() || isRootWorkspaceMember());
+      allow create: if isValidId(settingId) && settingId == 'store' && isRootAdmin()
         && isValidStoreSettings(incoming())
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(settingId) && settingId == 'store' && isAdmin()
+      allow update: if isValidId(settingId) && settingId == 'store' && isRootAdmin()
         && isValidStoreSettings(incoming())
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['pharmacyName', 'industryId', 'branchName', 'phone', 'address', 'kraPin', 'ppbLicense', 'logoUrl', 'currency', 'defaultVatRate', 'mpesaPaybill', 'mpesaTill', 'receiptFooter', 'lowStockDefaultThreshold', 'expiryAlertDays', 'dailyRevenueGoal', 'autoEmailReportsEnabled', 'autoReportEmail', 'autoReportCadence', 'autoReportTime', 'businessDayEndTime', 'autoPrintMpesaReceipt', 'lastAutoReportDate', 'loyaltyEnabled', 'loyaltyPointsPer100Kes', 'loyaltyRedeemKesPerPoint', 'loyaltyTierSilverThreshold', 'loyaltyTierGoldThreshold', 'etimsEnabled', 'etimsBhfId', 'etimsScuId', 'etimsEnv', 'etimsAutoSubmit', 'updatedByUid', 'updatedAt']);
@@ -575,27 +648,27 @@ service cloud.firestore {
 
     // 2b. Pharmacy Branches (Multi-branch management)
     match /branches/{branchId} {
-      allow get: if isValidId(branchId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(branchId) && isAdmin()
+      allow get: if isValidId(branchId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(branchId) && isRootAdmin()
         && isValidBranch(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(branchId) && isAdmin()
+      allow update: if isValidId(branchId) && isRootAdmin()
         && isValidBranch(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'phone', 'address', 'kraPin', 'ppbLicense', 'isMainBranch', 'active', 'updatedAt']);
-      allow delete: if isValidId(branchId) && isAdmin();
+      allow delete: if isValidId(branchId) && isRootAdmin();
     }
 
     // 2c. Inter-Branch Stock Transfers (Append-only)
     match /branchTransfers/{transferId} {
-      allow get: if isValidId(transferId) && isPharmacist();
-      allow list: if isPharmacist();
-      allow create: if isValidId(transferId) && isPharmacist()
+      allow get: if isValidId(transferId) && isRootPharmacist();
+      allow list: if isRootPharmacist();
+      allow create: if isValidId(transferId) && isRootPharmacist()
         && isValidBranchTransfer(incoming())
         && incoming().performedByUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -607,33 +680,33 @@ service cloud.firestore {
 
     // 3. Master Product Catalog
     match /products/{productId} {
-      allow get: if isValidId(productId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(productId) && isPharmacist()
+      allow get: if isValidId(productId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(productId) && isRootPharmacist()
         && isValidProduct(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) && isPharmacist()
+      allow update: if isValidId(productId) && isRootPharmacist()
         && isValidProduct(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'barcode', 'brandName', 'genericName', 'activeIngredient', 'manufacturer', 'category', 'dosageForm', 'strength', 'unitOfMeasure', 'isRxRequired', 'isControlled', 'drugClass', 'interactionTags', 'taxCategory', 'etimsItemClsCd', 'etimsTaxTyCd', 'reorderLevel', 'defaultSellingPrice', 'latestCostPrice', 'weightedAvgCost', 'lastPurchaseDate', 'photoUrl', 'branchId', 'active', 'updatedAt']);
-      allow delete: if isValidId(productId) && isAdmin();
+      allow delete: if isValidId(productId) && isRootAdmin();
     }
 
     // 4. Inventory Batches (FEFO lots)
     match /batches/{batchId} {
-      allow get: if isValidId(batchId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(batchId) && isPharmacist()
+      allow get: if isValidId(batchId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(batchId) && isRootPharmacist()
         && isValidBatch(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().receivedAt == request.time
         && incoming().updatedAt == request.time
         && (exists(/databases/$(database)/documents/products/$(incoming().productId)) || existsAfter(/databases/$(database)/documents/products/$(incoming().productId)));
-      allow update: if isValidId(batchId) && isCashierOrAbove()
+      allow update: if isValidId(batchId) && isRootCashierOrAbove()
         && isValidBatch(incoming())
         && incoming().productId == existing().productId
         && incoming().createdByUid == existing().createdByUid
@@ -641,48 +714,48 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           // Action: Pharmacist/Admin full batch update
-          (isPharmacist() && incoming().diff(existing()).affectedKeys().hasOnly(['batchNumber', 'expiryDate', 'qtyReceived', 'qtyRemaining', 'costPrice', 'sellingPrice', 'supplierName', 'purchaseDate', 'notes', 'branchId', 'branchName', 'status', 'updatedAt']))
+          (isRootPharmacist() && incoming().diff(existing()).affectedKeys().hasOnly(['batchNumber', 'expiryDate', 'qtyReceived', 'qtyRemaining', 'costPrice', 'sellingPrice', 'supplierName', 'purchaseDate', 'notes', 'branchId', 'branchName', 'status', 'updatedAt']))
           ||
           // Action: Cashier POS checkout stock deduction (strictly decrementing active non-expired stock)
           (existing().status == 'active' && incoming().qtyRemaining < existing().qtyRemaining && incoming().diff(existing()).affectedKeys().hasOnly(['qtyRemaining', 'updatedAt']))
         );
-      allow delete: if isValidId(batchId) && isAdmin();
+      allow delete: if isValidId(batchId) && isRootAdmin();
     }
 
     // 5. Patient & Customer Profiles (PII restricted to active verified pharmacy staff)
     match /patients/{patientId} {
-      allow get: if isValidId(patientId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(patientId) && isCashierOrAbove()
+      allow get: if isValidId(patientId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(patientId) && isRootCashierOrAbove()
         && isValidPatient(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(patientId) && isCashierOrAbove()
+      allow update: if isValidId(patientId) && isRootCashierOrAbove()
         && isValidPatient(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isPharmacist() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'email', 'customerRef', 'dateOfBirth', 'gender', 'insuranceProvider', 'insuranceMemberNo', 'allergies', 'chronicConditions', 'kraPin', 'notes', 'loyaltyPoints', 'lifetimeSpend', 'loyaltyTier', 'creditLimit', 'creditBalance', 'updatedAt']))
+          (isRootPharmacist() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'email', 'customerRef', 'dateOfBirth', 'gender', 'insuranceProvider', 'insuranceMemberNo', 'allergies', 'chronicConditions', 'kraPin', 'notes', 'loyaltyPoints', 'lifetimeSpend', 'loyaltyTier', 'creditLimit', 'creditBalance', 'updatedAt']))
           ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'insuranceProvider', 'insuranceMemberNo', 'kraPin', 'loyaltyPoints', 'lifetimeSpend', 'loyaltyTier', 'creditBalance', 'updatedAt']))
         );
-      allow delete: if isValidId(patientId) && isAdmin();
+      allow delete: if isValidId(patientId) && isRootAdmin();
     }
 
     // 6. Prescriptions (Clinical queue with Terminal State Locking)
     match /prescriptions/{rxId} {
-      allow get: if isValidId(rxId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(rxId) && isCashierOrAbove()
+      allow get: if isValidId(rxId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(rxId) && isRootCashierOrAbove()
         && isValidPrescription(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().status == 'pending' || (isPharmacist() && incoming().status == 'verified'))
+        && (incoming().status == 'pending' || (isRootPharmacist() && incoming().status == 'verified'))
         && (exists(/databases/$(database)/documents/patients/$(incoming().patientId)) || existsAfter(/databases/$(database)/documents/patients/$(incoming().patientId)));
-      allow update: if isValidId(rxId) && isCashierOrAbove()
+      allow update: if isValidId(rxId) && isRootCashierOrAbove()
         && isValidPrescription(incoming())
         && incoming().rxNumber == existing().rxNumber
         && incoming().patientId == existing().patientId
@@ -690,13 +763,13 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
+          isRootAdmin()
           || (
             // Terminal lock: dispensed/cancelled Rx cannot be edited by non-admins
             existing().status in ['pending', 'verified']
             && (
               // Action: Pharmacist clinical verification or cancellation
-              (isPharmacist() && existing().status == 'pending' && incoming().status in ['verified', 'cancelled'] && incoming().verifiedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'clinicalNotes', 'status', 'verifiedByUid', 'verifiedByName', 'updatedAt']))
+              (isRootPharmacist() && existing().status == 'pending' && incoming().status in ['verified', 'cancelled'] && incoming().verifiedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'clinicalNotes', 'status', 'verifiedByUid', 'verifiedByName', 'updatedAt']))
               ||
               // Action: Dispense verified Rx at POS checkout
               (existing().status == 'verified' && incoming().status == 'dispensed' && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'status', 'saleId', 'updatedAt']))
@@ -708,16 +781,16 @@ service cloud.firestore {
 
     // 7. Sales & Receipts (Immutable ledger except Admin/Pharmacist return/refund state)
     match /sales/{saleId} {
-      allow get: if isValidId(saleId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(saleId) && isCashierOrAbove()
+      allow get: if isValidId(saleId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(saleId) && isRootCashierOrAbove()
         && isValidSale(incoming())
         && incoming().cashierUid == request.auth.uid
         && incoming().status == 'completed'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (exists(/databases/$(database)/documents/shifts/$(incoming().shiftId)) || existsAfter(/databases/$(database)/documents/shifts/$(incoming().shiftId)));
-      allow update: if isValidId(saleId) && isCashierOrAbove()
+      allow update: if isValidId(saleId) && isRootCashierOrAbove()
         && isValidSale(incoming())
         && incoming().receiptNumber == existing().receiptNumber
         && incoming().shiftId == existing().shiftId
@@ -726,9 +799,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isPharmacist() && (isAdmin() || (existing().status != 'refunded' && incoming().status in ['partially_returned', 'refunded'])) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          (isRootPharmacist() && (isRootAdmin() || (existing().status != 'refunded' && incoming().status in ['partially_returned', 'refunded'])) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
           ||
-          (isPharmacist() && (isAdmin() || (existing().status != 'refunded' && incoming().status in ['partially_returned', 'refunded'])) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'etims', 'updatedAt']))
+          (isRootPharmacist() && (isRootAdmin() || (existing().status != 'refunded' && incoming().status in ['partially_returned', 'refunded'])) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'etims', 'updatedAt']))
           ||
           (incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['etims', 'updatedAt']))
         );
@@ -737,22 +810,22 @@ service cloud.firestore {
 
     // 8. Register Shifts & Cash-Up (ONLY Business Owner / Admin can close a shift or end a day)
     match /shifts/{shiftId} {
-      allow get: if isValidId(shiftId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(shiftId) && isCashierOrAbove()
+      allow get: if isValidId(shiftId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(shiftId) && isRootCashierOrAbove()
         && isValidShift(incoming())
         && incoming().staffUid == request.auth.uid
         && incoming().status == 'open'
         && incoming().openedAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(shiftId) && isCashierOrAbove()
+      allow update: if isValidId(shiftId) && isRootCashierOrAbove()
         && isValidShift(incoming())
         && incoming().staffUid == existing().staffUid
         && incoming().openingFloat == existing().openingFloat
         && incoming().openedAt == existing().openedAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
+          isRootAdmin()
           || (
             existing().status == 'open'
             && existing().staffUid == request.auth.uid
@@ -760,7 +833,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['expectedCash', 'cashSales', 'mpesaSales', 'cardSales', 'insuranceSales', 'salesCount', 'updatedAt'])
           )
           || (
-            isPharmacist()
+            isRootPharmacist()
             && existing().status == 'open'
             && incoming().status == 'open'
             && incoming().diff(existing()).affectedKeys().hasOnly(['expectedCash', 'cashSales', 'mpesaSales', 'cardSales', 'insuranceSales', 'salesCount', 'updatedAt'])
@@ -771,34 +844,34 @@ service cloud.firestore {
 
     // 9. Suppliers Directory
     match /suppliers/{supplierId} {
-      allow get: if isValidId(supplierId) && isFinanceReader();
-      allow list: if isFinanceReader();
-      allow create: if isValidId(supplierId) && isPharmacist()
+      allow get: if isValidId(supplierId) && isRootFinanceReader();
+      allow list: if isRootFinanceReader();
+      allow create: if isValidId(supplierId) && isRootPharmacist()
         && isValidSupplier(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(supplierId) && isPharmacist()
+      allow update: if isValidId(supplierId) && isRootPharmacist()
         && isValidSupplier(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'kraPin', 'paymentTerms', 'leadTimeDays', 'active', 'updatedAt']);
-      allow delete: if isValidId(supplierId) && isAdmin();
+      allow delete: if isValidId(supplierId) && isRootAdmin();
     }
 
     // 10. Purchase Orders (Draft -> Ordered -> Partially Received -> Received / Cancelled)
     match /purchaseOrders/{poId} {
-      allow get: if isValidId(poId) && isFinanceReader();
-      allow list: if isFinanceReader();
-      allow create: if isValidId(poId) && isPharmacist()
+      allow get: if isValidId(poId) && isRootFinanceReader();
+      allow list: if isRootFinanceReader();
+      allow create: if isValidId(poId) && isRootPharmacist()
         && isValidPurchaseOrder(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().status in ['draft', 'ordered']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId)) || existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId)));
-      allow update: if isValidId(poId) && isPharmacist()
+      allow update: if isValidId(poId) && isRootPharmacist()
         && isValidPurchaseOrder(incoming())
         && incoming().poNumber == existing().poNumber
         && incoming().supplierId == existing().supplierId
@@ -806,7 +879,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
+          isRootAdmin()
           || (
             existing().status in ['draft', 'ordered', 'partially_received']
             && (
@@ -823,51 +896,51 @@ service cloud.firestore {
 
     // 10b. Supplier Payments (Audit ledger of settlements against POs)
     match /supplierPayments/{paymentId} {
-      allow get: if isValidId(paymentId) && isFinanceReader();
-      allow list: if isFinanceReader();
-      allow create: if isValidId(paymentId) && isPharmacist()
+      allow get: if isValidId(paymentId) && isRootFinanceReader();
+      allow list: if isRootFinanceReader();
+      allow create: if isValidId(paymentId) && isRootPharmacist()
         && isValidSupplierPayment(incoming())
         && incoming().recordedByUid == request.auth.uid
         && incoming().createdAt == request.time
         && (exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId)) || existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId)));
       allow update: if false;
-      allow delete: if isValidId(paymentId) && isAdmin();
+      allow delete: if isValidId(paymentId) && isRootAdmin();
     }
 
     match /creditPayments/{paymentId} {
-      allow get: if isValidId(paymentId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(paymentId) && isCashierOrAbove()
+      allow get: if isValidId(paymentId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(paymentId) && isRootCashierOrAbove()
         && isValidCreditPayment(incoming())
         && incoming().recordedByUid == request.auth.uid
         && incoming().createdAt == request.time
         && (exists(/databases/$(database)/documents/patients/$(incoming().patientId)) || existsAfter(/databases/$(database)/documents/patients/$(incoming().patientId)));
       allow update: if false;
-      allow delete: if isValidId(paymentId) && isAdmin();
+      allow delete: if isValidId(paymentId) && isRootAdmin();
     }
 
     match /requestedItems/{itemId} {
-      allow get: if isValidId(itemId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(itemId) && isCashierOrAbove()
+      allow get: if isValidId(itemId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(itemId) && isRootCashierOrAbove()
         && isValidRequestedItem(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(itemId) && isCashierOrAbove()
+      allow update: if isValidId(itemId) && isRootCashierOrAbove()
         && isValidRequestedItem(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['itemName', 'category', 'qtyRequested', 'requestCount', 'customerName', 'customerPhone', 'notes', 'urgency', 'status', 'updatedAt']);
-      allow delete: if isValidId(itemId) && isPharmacist();
+      allow delete: if isValidId(itemId) && isRootPharmacist();
     }
 
     // 11. Stock Adjustments Audit Log (Append-only)
     match /stockAdjustments/{adjId} {
-      allow get: if isValidId(adjId) && isFinanceReader();
-      allow list: if isFinanceReader();
-      allow create: if isValidId(adjId) && isPharmacist()
+      allow get: if isValidId(adjId) && isRootFinanceReader();
+      allow list: if isRootFinanceReader();
+      allow create: if isValidId(adjId) && isRootPharmacist()
         && isValidStockAdjustment(incoming())
         && incoming().performedByUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -879,9 +952,9 @@ service cloud.firestore {
 
     // 11b. Immutable Purchase & Selling Price History Audit Ledger
     match /priceHistory/{entryId} {
-      allow get: if isValidId(entryId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(entryId) && isPharmacist()
+      allow get: if isValidId(entryId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(entryId) && isRootPharmacist()
         && isValidPriceHistory(incoming())
         && incoming().performedByUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -914,11 +987,11 @@ service cloud.firestore {
     }
 
     match /subscriptions/{subId} {
-      allow get: if isValidId(subId) && subId == 'current' && (isAdmin() || isActiveStaff());
-      allow create: if isValidId(subId) && subId == 'current' && isAdmin()
+      allow get: if isValidId(subId) && subId == 'current' && (isRootAdmin() || isRootWorkspaceMember());
+      allow create: if isValidId(subId) && subId == 'current' && isRootAdmin()
         && isValidSubscription(incoming())
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(subId) && subId == 'current' && isAdmin()
+      allow update: if isValidId(subId) && subId == 'current' && isRootAdmin()
         && isValidSubscription(incoming())
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'monthlyPriceKes', 'cyclePriceKes', 'billingCycle', 'status', 'suspended', 'billingEmail', 'mpesaPhone', 'lastPaymentRef', 'startDate', 'expiryDate', 'nextBillingDate', 'gracePeriodDays', 'updatedByUid', 'updatedAt']);
@@ -946,13 +1019,13 @@ service cloud.firestore {
     }
 
     match /billingInvoices/{invoiceId} {
-      allow get: if isValidId(invoiceId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isValidId(invoiceId) && isAdmin()
+      allow get: if isValidId(invoiceId) && isRootAdmin();
+      allow list: if isRootAdmin();
+      allow create: if isValidId(invoiceId) && isRootAdmin()
         && isValidBillingInvoice(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time;
-      allow update: if isValidId(invoiceId) && isAdmin()
+      allow update: if isValidId(invoiceId) && isRootAdmin()
         && isValidBillingInvoice(incoming())
         && existing().status in ['pending', 'pending_verification']
         && incoming().invoiceNumber == existing().invoiceNumber
@@ -979,14 +1052,14 @@ service cloud.firestore {
     }
 
     match /mpesaTransactions/{txId} {
-      allow get: if isValidId(txId) && isCashierOrAbove();
-      allow list: if isCashierOrAbove();
-      allow create: if isValidId(txId) && isCashierOrAbove()
+      allow get: if isValidId(txId) && isRootCashierOrAbove();
+      allow list: if isRootCashierOrAbove();
+      allow create: if isValidId(txId) && isRootCashierOrAbove()
         && isValidMpesaTransaction(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(txId) && isCashierOrAbove()
+      allow update: if isValidId(txId) && isRootCashierOrAbove()
         && isValidMpesaTransaction(incoming())
         && incoming().checkoutRequestId == existing().checkoutRequestId
         && incoming().createdByUid == existing().createdByUid
@@ -1062,12 +1135,13 @@ service cloud.firestore {
     // 16. Pre-Approved Staff Onboarding Invites
     function isValidStaffInvite(data, inviteCode) {
       return data.keys().hasAll(['inviteCode', 'email', 'displayName', 'role', 'status', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['inviteCode', 'email', 'displayName', 'role', 'ppbLicense', 'status', 'invitedByUid', 'invitedByName', 'claimedByUid', 'expiresAt', 'expiresAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['inviteCode', 'email', 'displayName', 'role', 'businessId', 'ppbLicense', 'status', 'invitedByUid', 'invitedByName', 'claimedByUid', 'expiresAt', 'expiresAtIso', 'createdAt', 'updatedAt'])
         && isValidId(data.inviteCode)
         && data.inviteCode == inviteCode
         && isBoundedString(data.email, 3, 160)
         && isBoundedString(data.displayName, 1, 120)
         && data.role in ['admin', 'pharmacist', 'accountant', 'cashier']
+        && (!('businessId' in data) || isBoundedString(data.businessId, 0, 128))
         && (!('ppbLicense' in data) || isBoundedString(data.ppbLicense, 0, 60))
         && data.status in ['pending', 'claimed', 'revoked']
         && isValidId(data.invitedByUid)
@@ -1080,10 +1154,23 @@ service cloud.firestore {
     }
 
     match /staffInvites/{inviteCode} {
-      allow get: if isValidId(inviteCode) && isSignedIn() && (isAdmin() || (existing().status == 'pending' && existing().email == request.auth.token.email));
-      allow list: if isAdmin();
-      allow create: if isValidId(inviteCode) && isAdmin()
-        && isValidStaffInvite(incoming(), inviteCode)
+      allow get: if isValidId(inviteCode) && isSignedIn() && (
+        isRootAdmin()
+        || ('businessId' in existing() && isTenantAdminOf(existing().businessId))
+        || (existing().status == 'pending' && existing().email == request.auth.token.email)
+      );
+      allow list: if isRootAdmin() || (
+        isAdmin()
+        && 'businessId' in staffData()
+        && staffData().businessId != ''
+        && staffData().businessId != 'default_pharmacy'
+        && resource.data.businessId == staffData().businessId
+      );
+      allow create: if isValidId(inviteCode) && isValidStaffInvite(incoming(), inviteCode)
+        && (
+          isRootAdmin()
+          || ('businessId' in incoming() && isTenantAdminOf(incoming().businessId))
+        )
         && incoming().status == 'pending'
         && incoming().invitedByUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -1096,11 +1183,14 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'displayName', 'ppbLicense', 'expiresAt', 'expiresAtIso', 'updatedAt']))
+          ((isRootAdmin() || ('businessId' in existing() && isTenantAdminOf(existing().businessId))) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'displayName', 'ppbLicense', 'expiresAt', 'expiresAtIso', 'updatedAt']))
           ||
           (existing().status == 'pending' && existing().email == request.auth.token.email && (!('expiresAt' in existing()) || request.time < existing().expiresAt) && incoming().status == 'claimed' && incoming().claimedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt']))
         );
-      allow delete: if isValidId(inviteCode) && isAdmin();
+      allow delete: if isValidId(inviteCode) && (
+        isRootAdmin()
+        || ('businessId' in existing() && isTenantAdminOf(existing().businessId))
+      );
     }
 
     // 17. Daily Operational Expenses
@@ -1123,20 +1213,20 @@ service cloud.firestore {
     }
 
     match /expenses/{expenseId} {
-      allow get: if isValidId(expenseId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(expenseId) && isCashierOrAbove()
+      allow get: if isValidId(expenseId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(expenseId) && isRootCashierOrAbove()
         && isValidExpense(incoming())
         && incoming().recordedByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(expenseId) && isAdmin()
+      allow update: if isValidId(expenseId) && isRootAdmin()
         && isValidExpense(incoming())
         && incoming().recordedByUid == existing().recordedByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'paymentMethod', 'dateStr', 'notes', 'branchId', 'branchName', 'updatedAt']);
-      allow delete: if isValidId(expenseId) && isAdmin();
+      allow delete: if isValidId(expenseId) && isRootAdmin();
     }
 
     // 18. End-of-Day Closures (Append-only EOD Reset Ledger)
@@ -1161,9 +1251,9 @@ service cloud.firestore {
     }
 
     match /dailyClosures/{closureId} {
-      allow get: if isValidId(closureId) && isAnyActiveRole();
-      allow list: if isAnyActiveRole();
-      allow create: if isValidId(closureId) && isAdmin()
+      allow get: if isValidId(closureId) && isRootAnyActiveRole();
+      allow list: if isRootAnyActiveRole();
+      allow create: if isValidId(closureId) && isRootAdmin()
         && isValidDailyClosure(incoming())
         && incoming().closedByUid == request.auth.uid
         && incoming().closedAt == request.time;
@@ -1173,27 +1263,27 @@ service cloud.firestore {
 
     // 19. Centralized Operational Notifications
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isCashierOrAbove();
-      allow list: if isCashierOrAbove();
-      allow create: if isValidId(notifId) && isCashierOrAbove()
+      allow get: if isValidId(notifId) && isRootCashierOrAbove();
+      allow list: if isRootCashierOrAbove();
+      allow create: if isValidId(notifId) && isRootCashierOrAbove()
         && isValidNotification(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(notifId) && isCashierOrAbove()
+      allow update: if isValidId(notifId) && isRootCashierOrAbove()
         && isValidNotification(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']);
-      allow delete: if isValidId(notifId) && isAdmin();
+      allow delete: if isValidId(notifId) && isRootAdmin();
     }
 
     // 20. Security & Operations Audit Logs (Append-only; readable by Admins only)
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isValidId(logId) && isCashierOrAbove()
+      allow get: if isValidId(logId) && isRootAdmin();
+      allow list: if isRootAdmin();
+      allow create: if isValidId(logId) && isRootCashierOrAbove()
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
@@ -1264,12 +1354,23 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/businesses/$(businessId))
             && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid
           )
+          || (
+            isActiveStaff()
+            && 'businessId' in staffData()
+            && staffData().businessId == businessId
+          )
         );
     }
 
     match /businesses/{businessId} {
-      allow get: if isValidId(businessId) && (isBootstrapAdmin() || (isCashierOrAbove() && existing().ownerUid == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isCashierOrAbove() && resource.data.ownerUid == request.auth.uid);
+      allow get: if isValidId(businessId) && (
+        isBootstrapAdmin()
+        || (isCashierOrAbove() && existing().ownerUid == request.auth.uid)
+        || (isAnyActiveRole() && 'businessId' in staffData() && staffData().businessId == businessId)
+      );
+      allow list: if isBootstrapAdmin()
+        || (isCashierOrAbove() && resource.data.ownerUid == request.auth.uid)
+        || (isAnyActiveRole() && 'businessId' in staffData() && resource.data.businessId == staffData().businessId);
       allow create: if isValidId(businessId) && isAdmin()
         && isValidBusinessAccount(incoming())
         && incoming().ownerUid == request.auth.uid
@@ -1820,71 +1921,77 @@ service cloud.firestore {
     // ================================================================
     match /onlineSlugs/{slug} {
       allow get: if isValidId(slug) && (resource == null || existing().published == true || isSignedIn());
-      allow list: if isAdmin();
-      allow create, update: if isValidId(slug) && isAdmin()
+      allow list: if isRootAdmin();
+      allow create: if isValidId(slug)
+        && (isRootAdmin() || isTenantAdminOf(incoming().businessId))
         && isBoundedString(incoming().slug, 1, 64)
         && isValidId(incoming().businessId)
         && isBoundedString(incoming().name, 1, 140);
-      allow delete: if isValidId(slug) && isAdmin();
+      allow update: if isValidId(slug)
+        && (isRootAdmin() || (isTenantAdminOf(existing().businessId) && incoming().businessId == existing().businessId))
+        && isBoundedString(incoming().slug, 1, 64)
+        && isValidId(incoming().businessId)
+        && isBoundedString(incoming().name, 1, 140);
+      allow delete: if isValidId(slug) && (isRootAdmin() || isTenantAdminOf(existing().businessId));
     }
 
     match /onlineSubscriptions/{subId} {
-      allow get: if isValidId(subId) && subId == 'current' && isAnyActiveRole();
+      allow get: if isValidId(subId) && subId == 'current' && isRootAnyActiveRole();
       allow list: if false;
-      allow create, update: if isValidId(subId) && subId == 'current' && isAdmin()
+      allow create, update: if isValidId(subId) && subId == 'current' && isRootAdmin()
         && isNonNegativeNumber(incoming().monthlyPriceKes) && incoming().monthlyPriceKes <= 500000
         && incoming().status in ['inactive', 'pending', 'active', 'expired', 'payment_failed', 'suspended'];
       allow delete: if isValidId(subId) && subId == 'current' && isBootstrapAdmin();
     }
 
     match /onlineStorefront/{configId} {
-      allow get: if isValidId(configId) && configId == 'config' && (resource == null || existing().published == true || isAnyActiveRole());
+      allow get: if isValidId(configId) && configId == 'config' && (resource == null || existing().published == true || isRootAnyActiveRole());
       allow list: if false;
-      allow create, update: if isValidId(configId) && configId == 'config' && isAdmin()
+      allow create, update: if isValidId(configId) && configId == 'config' && isRootAdmin()
         && isBoundedString(incoming().slug, 1, 64);
       allow delete: if isValidId(configId) && isBootstrapAdmin();
     }
 
     match /onlineListings/{productId} {
-      allow get: if isValidId(productId) && (existing().published == true || isAnyActiveRole());
-      allow list: if resource.data.published == true || isAnyActiveRole();
-      allow create, update: if isValidId(productId) && isPharmacist()
+      allow get: if isValidId(productId) && (existing().published == true || isRootAnyActiveRole());
+      allow list: if resource.data.published == true || isRootAnyActiveRole();
+      allow create, update: if isValidId(productId) && isRootPharmacist()
         && isBoundedString(incoming().name, 1, 160)
         && !('costPrice' in incoming())
         && !('weightedAvgCost' in incoming());
-      allow delete: if isValidId(productId) && isAdmin();
+      allow delete: if isValidId(productId) && isRootAdmin();
     }
 
     match /onlineBranches/{branchId} {
-      allow get: if isValidId(branchId) && (existing().onlineAvailable == true || isAnyActiveRole());
-      allow list: if resource.data.onlineAvailable == true || isAnyActiveRole();
-      allow create, update: if isValidId(branchId) && isAdmin();
-      allow delete: if isValidId(branchId) && isAdmin();
+      allow get: if isValidId(branchId) && (existing().onlineAvailable == true || isRootAnyActiveRole());
+      allow list: if resource.data.onlineAvailable == true || isRootAnyActiveRole();
+      allow create, update: if isValidId(branchId) && isRootAdmin();
+      allow delete: if isValidId(branchId) && isRootAdmin();
     }
 
     match /pickupStations/{stationId} {
-      allow get: if isValidId(stationId) && (existing().active == true || isAnyActiveRole());
-      allow list: if resource.data.active == true || isAnyActiveRole();
-      allow create, update: if isValidId(stationId) && isAdmin();
-      allow delete: if isValidId(stationId) && isAdmin();
+      allow get: if isValidId(stationId) && (existing().active == true || isRootAnyActiveRole());
+      allow list: if resource.data.active == true || isRootAnyActiveRole();
+      allow create, update: if isValidId(stationId) && isRootAdmin();
+      allow delete: if isValidId(stationId) && isRootAdmin();
     }
 
     match /deliveryZones/{zoneId} {
-      allow get: if isValidId(zoneId) && (existing().active == true || isAnyActiveRole());
-      allow list: if resource.data.active == true || isAnyActiveRole();
-      allow create, update: if isValidId(zoneId) && isAdmin();
-      allow delete: if isValidId(zoneId) && isAdmin();
+      allow get: if isValidId(zoneId) && (existing().active == true || isRootAnyActiveRole());
+      allow list: if resource.data.active == true || isRootAnyActiveRole();
+      allow create, update: if isValidId(zoneId) && isRootAdmin();
+      allow delete: if isValidId(zoneId) && isRootAdmin();
     }
 
     match /onlinePromotions/{promoId} {
-      allow get: if isValidId(promoId) && (existing().active == true || isAnyActiveRole());
-      allow list: if resource.data.active == true || isAnyActiveRole();
-      allow create, update: if isValidId(promoId) && isAdmin();
-      allow delete: if isValidId(promoId) && isAdmin();
+      allow get: if isValidId(promoId) && (existing().active == true || isRootAnyActiveRole());
+      allow list: if resource.data.active == true || isRootAnyActiveRole();
+      allow create, update: if isValidId(promoId) && isRootAdmin();
+      allow delete: if isValidId(promoId) && isRootAdmin();
     }
 
     match /onlineOrders/{orderId} {
-      allow get, list: if isAnyActiveRole();
+      allow get, list: if isRootAnyActiveRole();
       allow create: if isValidId(orderId)
         && incoming().status in ['pending', 'awaiting_payment']
         && incoming().paymentStatus in ['pending', 'awaiting_payment']
@@ -1895,42 +2002,42 @@ service cloud.firestore {
         && isBoundedString(incoming().customerPhone, 5, 40)
         && isNonNegativeNumber(incoming().grandTotalKes) && incoming().grandTotalKes <= 50000000
         && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 100;
-      allow update: if isValidId(orderId) && isCashierOrAbove();
+      allow update: if isValidId(orderId) && isRootCashierOrAbove();
       allow delete: if isValidId(orderId) && isBootstrapAdmin();
     }
 
     match /onlineCustomers/{customerId} {
-      allow get, list: if isAnyActiveRole();
+      allow get, list: if isRootAnyActiveRole();
       allow create: if isValidId(customerId) && isBoundedString(incoming().name, 1, 140) && isBoundedString(incoming().phone, 5, 40);
-      allow update: if isValidId(customerId) && isCashierOrAbove();
-      allow delete: if isValidId(customerId) && isAdmin();
+      allow update: if isValidId(customerId) && isRootCashierOrAbove();
+      allow delete: if isValidId(customerId) && isRootAdmin();
     }
 
     match /onlineReturns/{returnId} {
-      allow get, list: if isAnyActiveRole();
+      allow get, list: if isRootAnyActiveRole();
       allow create: if isValidId(returnId) && isBoundedString(incoming().orderNumber, 3, 40) && isBoundedString(incoming().reason, 3, 500);
-      allow update: if isValidId(returnId) && isCashierOrAbove();
+      allow update: if isValidId(returnId) && isRootCashierOrAbove();
       allow delete: if isValidId(returnId) && isBootstrapAdmin();
     }
 
     match /onlineSupportTickets/{ticketId} {
-      allow get, list: if isAnyActiveRole();
+      allow get, list: if isRootAnyActiveRole();
       allow create: if isValidId(ticketId) && isBoundedString(incoming().customerName, 1, 140) && isBoundedString(incoming().message, 3, 1500);
-      allow update: if isValidId(ticketId) && isCashierOrAbove();
-      allow delete: if isValidId(ticketId) && isAdmin();
+      allow update: if isValidId(ticketId) && isRootCashierOrAbove();
+      allow delete: if isValidId(ticketId) && isRootAdmin();
     }
 
     match /onlineCarts/{cartId} {
-      allow get, list: if isAnyActiveRole();
+      allow get, list: if isRootAnyActiveRole();
       allow create, update: if isValidId(cartId) && incoming().items is list && incoming().items.size() <= 100;
-      allow delete: if isValidId(cartId) && isAdmin();
+      allow delete: if isValidId(cartId) && isRootAdmin();
     }
 
     match /insightAiLogs/{logId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isRootAdmin();
       allow create: if isValidId(logId) && isBoundedString(incoming().query, 1, 500);
       allow update: if false;
-      allow delete: if isValidId(logId) && isAdmin();
+      allow delete: if isValidId(logId) && isRootAdmin();
     }
   }
 }

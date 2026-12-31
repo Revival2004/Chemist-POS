@@ -81,6 +81,8 @@ export interface StaffMember {
   photoUrl?: string;
   role: StaffRole;
   active: boolean;
+  accountType?: 'business_owner' | 'staff';
+  businessId?: string;
   ppbLicense?: string;
   inviteCode?: string;
   branchId?: string;
@@ -95,6 +97,7 @@ export interface StaffInvite {
   email: string;
   displayName: string;
   role: StaffRole;
+  businessId?: string;
   ppbLicense?: string;
   status: 'pending' | 'claimed' | 'revoked';
   invitedByUid: string;
@@ -606,7 +609,7 @@ export interface SubscriptionPlan {
   nextBillingDate: string;
   daysRemaining?: number;
   gracePeriodDays?: number;
-  reminderStage?: '7d' | '3d' | '1d' | '0d' | 'expired' | null;
+  reminderStage?: '7d' | '3d' | '2d' | '1d' | '0d' | 'expired' | null;
   updatedByUid?: string;
   updatedAt?: unknown;
 }

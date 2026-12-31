@@ -129,6 +129,14 @@ export function useRealtimeSheetsSync(
   const lastFingerprintRef = useRef<string>('');
   const debounceTimerRef = useRef<number | null>(null);
   const tokenExpiredNotifiedRef = useRef(false);
+  const runSyncRef = useRef<
+    | ((opts?: {
+        overrideConfig?: GoogleSheetsConnectionConfig;
+        overrideToken?: string;
+        manual?: boolean;
+      }) => Promise<boolean>)
+    | null
+  >(null);
 
   // Keep latest live data accessible to async debounced sync callbacks without re-subscribing.
   const latestRef = useRef({
@@ -253,13 +261,32 @@ export function useRealtimeSheetsSync(
       tokenExpiredNotifiedRef.current = false;
       setSyncStatus((prev) => (prev === 'token_expired' || prev === 'error' ? 'idle' : prev));
       const curCfg = latestRef.current.config;
-      if (curCfg && curCfg.connectedEmail !== res.email) {
-        updateConfig({ ...curCfg, connectedEmail: res.email });
+      const nextCfg =
+        curCfg && curCfg.connectedEmail !== res.email
+          ? { ...curCfg, connectedEmail: res.email }
+          : curCfg;
+      if (nextCfg && nextCfg !== curCfg) {
+        updateConfig(nextCfg);
       }
-      latestRef.current.onNotify(
-        `Google Sheets connected (${res.email || 'Google account'}). Google keeps each browser token active for ~1 hr; reconnect in 1 click during your 5-hr shift.`,
-        'success'
-      );
+
+      if (nextCfg?.spreadsheetId) {
+        // Clear fingerprint so reconnecting always pushes every POS update made while disconnected.
+        lastFingerprintRef.current = '';
+        latestRef.current.onNotify(
+          `Google Sheets connected (${res.email || 'Google account'}). Syncing all POS updates made while disconnected…`,
+          'info'
+        );
+        void runSyncRef.current?.({
+          overrideConfig: nextCfg,
+          overrideToken: res.accessToken,
+          manual: true,
+        });
+      } else {
+        latestRef.current.onNotify(
+          `Google Sheets connected (${res.email || 'Google account'}). Create or link a sheet to start syncing.`,
+          'success'
+        );
+      }
       return res;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
@@ -427,6 +454,8 @@ export function useRealtimeSheetsSync(
     },
     [updateConfig]
   );
+
+  runSyncRef.current = runSync;
 
   // Compute which non-active businesses should be watched for real-time staff activity / sales / branches.
   const watchedBusinessIdsKey = useMemo(() => {

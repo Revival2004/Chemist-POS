@@ -414,6 +414,12 @@ export function createBillingRouter(options?: {
         const consumerKey = process.env.MPESA_CONSUMER_KEY?.trim() || '';
         const consumerSecret = process.env.MPESA_CONSUMER_SECRET?.trim() || '';
         const shortCode = process.env.MPESA_SHORTCODE?.trim() || '';
+        const platformTill = process.env.MPESA_TILL_NUMBER?.trim() || '9220781';
+        const txType =
+          process.env.MPESA_TRANSACTION_TYPE === 'CustomerPayBillOnline'
+            ? 'CustomerPayBillOnline'
+            : 'CustomerBuyGoodsOnline';
+        const partyB = txType === 'CustomerBuyGoodsOnline' ? platformTill : shortCode;
         const passkey = process.env.MPESA_PASSKEY?.trim() || '';
         const env = process.env.MPESA_ENV === 'production' ? 'production' : 'sandbox';
 
@@ -424,9 +430,8 @@ export function createBillingRouter(options?: {
             plan,
             billingCycle,
             amountKes,
-            ownerMpesa: OWNER_BILLING_MPESA,
             phone: normalizedPhone,
-            message: `Send KSh ${amountKes.toLocaleString()} via M-Pesa to ${OWNER_BILLING_MPESA}, then submit your M-Pesa transaction code for verification.`,
+            message: `M-Pesa STK Push is awaiting Daraja credentials on the server. Pay via Paystack or submit your M-Pesa confirmation code below after payment.`,
           });
           return;
         }
@@ -457,10 +462,10 @@ export function createBillingRouter(options?: {
             BusinessShortCode: shortCode,
             Password: password,
             Timestamp: timestamp,
-            TransactionType: 'CustomerPayBillOnline',
+            TransactionType: txType,
             Amount: amountKes,
             PartyA: normalizedPhone,
-            PartyB: shortCode,
+            PartyB: partyB,
             PhoneNumber: normalizedPhone,
             CallBackURL: callbackUrl,
             AccountReference: `IP-${plan.slice(0, 4).toUpperCase()}`,
@@ -766,7 +771,7 @@ export function createBillingRouter(options?: {
         if (!secretKey) {
           res.status(400).json({
             configured: false,
-            error: `Paystack key not configured. Pay via M-Pesa ${OWNER_BILLING_MPESA}.`,
+            error: 'Paystack gateway is not configured on this server. Use M-Pesa STK Push instead.',
           });
           return;
         }

@@ -40,7 +40,7 @@ import {
   sanitizeProductPhotoUrl,
   sanitizeString,
 } from '../lib/clinical';
-import { BOOTSTRAP_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, BOOTSTRAP_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isNetworkOrOfflineError, OfflineQueuedOp } from '../lib/offlineCache';
 import { getActiveTenantBusinessId, isRootLegacyBusiness, scopedDoc } from '../lib/tenantScope';
 import { seedSamplePharmacyData } from '../lib/seedData';
@@ -735,6 +735,36 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
         callbackUrl: sanitizeString(nextConfig.callbackUrl, BLUEPRINT_LIMITS.callbackUrlMax),
         updatedAt: serverTimestamp(),
       });
+      // Sync per-business Daraja credentials to the server so all staff can initiate STK pushes without seeing secrets.
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (idToken) {
+          await fetch('/api/business/mpesa/config', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              businessId: activeBusinessId || getActiveTenantBusinessId(),
+              stkEnabled: Boolean(nextConfig.stkEnabled),
+              darajaEnv: nextConfig.darajaEnv === 'production' ? 'production' : 'sandbox',
+              transactionType:
+                nextConfig.transactionType === 'CustomerBuyGoodsOnline'
+                  ? 'CustomerBuyGoodsOnline'
+                  : 'CustomerPayBillOnline',
+              shortCode: sanitizeString(nextConfig.shortCode, 30),
+              tillNumber: sanitizeString(nextConfig.tillNumber || '', 30),
+              consumerKey: sanitizeString(nextConfig.consumerKey, BLUEPRINT_LIMITS.darajaKeyMax),
+              consumerSecret: sanitizeString(nextConfig.consumerSecret, BLUEPRINT_LIMITS.darajaKeyMax),
+              passkey: sanitizeString(nextConfig.passkey, BLUEPRINT_LIMITS.darajaPasskeyMax),
+              callbackUrl: sanitizeString(nextConfig.callbackUrl, BLUEPRINT_LIMITS.callbackUrlMax),
+            }),
+          });
+        }
+      } catch {
+        // Non-blocking: admin Firestore config remains saved
+      }
       setDarajaDirty(false);
       onNotify(toastMsg, 'success');
     } catch (error) {
@@ -764,6 +794,22 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
     try {
       if (mpesaConfig) {
         await deleteDoc(doc(db, 'mpesaConfigs', staff.uid));
+      }
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (idToken) {
+          await fetch(
+            `/api/business/mpesa/config?businessId=${encodeURIComponent(
+              activeBusinessId || getActiveTenantBusinessId()
+            )}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${idToken}` },
+            }
+          );
+        }
+      } catch {
+        // Non-blocking
       }
       setDaraja(BLANK_DARAJA(staff.uid));
       setDarajaDirty(false);
@@ -1191,6 +1237,8 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
     const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
     const expiresAtIso = new Date(expiresAtMs).toISOString();
 
+    const inviteBizId = staff.businessId || activeBusinessId || getActiveTenantBusinessId();
+    const isScopedBiz = Boolean(inviteBizId && inviteBizId !== 'default_pharmacy');
     setCreatingInvite(true);
     try {
       await setDoc(doc(db, 'staffInvites', inviteCode), {
@@ -1198,6 +1246,7 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
         email: cleanEmail,
         displayName: cleanName,
         role: inviteRole,
+        ...(isScopedBiz ? { businessId: inviteBizId } : {}),
         ppbLicense: sanitizeString(inviteLicense.trim(), BLUEPRINT_LIMITS.ppbLicenseMax),
         status: 'pending',
         invitedByUid: staff.uid,
@@ -1318,19 +1367,19 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
     {
       id: 'mpesa',
       label: 'M-Pesa Daraja',
-      visible: true,
+      visible: isAdmin,
       keywords: 'mpesa daraja stk push paybill till c2b shortcode callback consumer key secret passkey sandbox production payment',
     },
     {
       id: 'etims',
       label: 'KRA eTIMS',
-      visible: true,
+      visible: isAdmin,
       keywords: 'etims kra tax vat oscu vscu scu bhf pin fiscalization invoice receipt sandbox production',
     },
     {
       id: 'store_profile',
       label: 'Store, VAT, Email & Loyalty',
-      visible: true,
+      visible: isAdmin,
       keywords: 'store profile vat tax email smtp resend test email auto report schedule daily goal receipt footer logo address phone industry business type loyalty points redeem tier silver gold low stock expiry alert day end business hours',
     },
     {
@@ -1379,10 +1428,12 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
   const matchedSettingsCount = settingsSearchSections.filter(
     (s) => s.visible && matchesSetting(s.id)
   ).length;
-  const showStoreCard = matchesSetting('store_profile');
+  const showStoreCard = isAdmin && matchesSetting('store_profile');
   const showStaffCard = matchesSetting('staff');
 
-  const quickSearchChips = ['M-Pesa', 'Email', 'VAT', 'eTIMS', 'Loyalty', 'Font', 'Staff', 'Branches', 'Theme'];
+  const quickSearchChips = isAdmin
+    ? ['M-Pesa', 'Email', 'VAT', 'eTIMS', 'Loyalty', 'Font', 'Staff', 'Branches', 'Theme']
+    : ['Font', 'Theme', 'Offline', 'Staff'];
 
   return (
     <div className="space-y-6">
@@ -1821,7 +1872,9 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
         </div>
       )}
 
-      {/* Per-User M-Pesa Daraja & STK Push Configuration (Blank by Default) */}
+      {/* Per-Business M-Pesa Daraja & STK Push Configuration (Business Owners Only) */}
+      {isAdmin && (
+      <>
       <form
         onSubmit={handleSaveDaraja}
         className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden ${
@@ -2215,9 +2268,11 @@ export const StaffAndSettingsView: React.FC<StaffAndSettingsViewProps> = ({
           </div>
         </div>
       </form>
+      </>
+      )}
 
-      {/* Google Sheets Real-Time Multi-Business & Multi-Branch Sync */}
-      {(isAdmin || staff.role === 'accountant') && sheetsRealtime && (
+      {/* Google Sheets Real-Time Multi-Business & Multi-Branch Sync (Business Owners Only) */}
+      {isAdmin && sheetsRealtime && (
         <GoogleSheetsPanel
           activeBusinessId={activeBusinessId || getActiveTenantBusinessId()}
           businessesList={businessesList}

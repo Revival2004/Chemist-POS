@@ -49,7 +49,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { AuthGate } from './components/AuthGate';
+import {
+  AuthGate,
+  PENDING_BIZ_SIGNUP_KEY,
+  PENDING_SIGNUP_MODE_KEY,
+  type PendingBusinessSignupPayload,
+} from './components/AuthGate';
 import { AiSystemGuideDrawer } from './components/AiSystemGuideDrawer';
 import { BrandLogo } from './components/BrandLogo';
 import { BusinessSwitcherModal } from './components/BusinessSwitcherModal';
@@ -311,6 +316,8 @@ function ChemistPosApp() {
   );
   const [authChecked, setAuthChecked] = useState(false);
   const [authLoading, setAuthLoading] = useState(() => !bootBundle.cachedStaff);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [onboardingSubmitting, setOnboardingSubmitting] = useState(false);
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -762,6 +769,8 @@ function ChemistPosApp() {
         wb.update(staffRef, {
           role: invite.role,
           active: true,
+          accountType: 'staff',
+          ...(invite.businessId ? { businessId: invite.businessId } : {}),
           ppbLicense: invite.ppbLicense || '',
           inviteCode: code,
           updatedAt: now,
@@ -774,8 +783,11 @@ function ChemistPosApp() {
             user.displayName || invite.displayName || 'Staff Member',
             BLUEPRINT_LIMITS.displayNameMax
           ),
+          photoUrl: sanitizeProductPhotoUrl(user.photoURL || ''),
           role: invite.role,
           active: true,
+          accountType: 'staff',
+          ...(invite.businessId ? { businessId: invite.businessId } : {}),
           ppbLicense: invite.ppbLicense || '',
           inviteCode: code,
           createdAt: now,
@@ -801,6 +813,180 @@ function ChemistPosApp() {
       return { ok: true, message: `Activated as ${invite.role}.` };
     } catch {
       return { ok: false, message: 'Unable to claim invite. Check your email or ask Admin.' };
+    }
+  };
+
+  // Helper: Provision an isolated self-serve Business Owner workspace (instant 8-day free trial, zero super admin approval)
+  const provisionSelfServeBusiness = async (
+    user: User,
+    payload: PendingBusinessSignupPayload
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const cleanBusinessName = sanitizeString(payload.businessName.trim(), BLUEPRINT_LIMITS.pharmacyNameMax);
+    if (!cleanBusinessName) {
+      return { ok: false, message: 'Please enter a valid business name.' };
+    }
+    const cleanOwnerName = sanitizeString(
+      payload.ownerName?.trim() || user.displayName || user.email?.split('@')[0] || 'Business Owner',
+      BLUEPRINT_LIMITS.displayNameMax
+    );
+    const cleanPhone = sanitizeString(payload.phone?.trim() || '+254 700 000 000', BLUEPRINT_LIMITS.phoneMax);
+    const cleanEmail = sanitizeString(user.email || 'owner@insightpos.local', BLUEPRINT_LIMITS.emailMax);
+    const industryId = payload.industryId || 'other';
+    const businessId = generateDocId('biz');
+    const now = serverTimestamp();
+
+    setOnboardingSubmitting(true);
+    try {
+      const staffRef = doc(db, 'staff', user.uid);
+      // 1. Write staff profile FIRST so subsequent business write batch passes isAdmin() deterministically
+      await setDoc(staffRef, {
+        uid: user.uid,
+        email: cleanEmail,
+        displayName: cleanOwnerName,
+        photoUrl: sanitizeProductPhotoUrl(user.photoURL || ''),
+        role: 'admin',
+        active: true,
+        accountType: 'business_owner',
+        businessId,
+        ppbLicense: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // 2. Provision the isolated business workspace, store settings, and main branch
+      const wb = writeBatch(db);
+      wb.set(doc(db, 'businesses', businessId), {
+        name: cleanBusinessName,
+        industryId,
+        ownerUid: user.uid,
+        ownerName: cleanOwnerName,
+        ownerEmail: cleanEmail,
+        phone: cleanPhone,
+        address: 'Kenya',
+        mainBranchName: 'Main Branch',
+        status: 'active',
+        isDefaultLegacy: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      wb.set(doc(db, 'businesses', businessId, 'settings', 'store'), {
+        pharmacyName: cleanBusinessName,
+        industryId,
+        branchName: 'Main Branch',
+        phone: cleanPhone,
+        address: 'Kenya',
+        kraPin: '',
+        ppbLicense: '',
+        logoUrl: '',
+        currency: 'KES',
+        defaultVatRate: 16,
+        mpesaPaybill: '',
+        mpesaTill: '',
+        receiptFooter: `Thank you for shopping at ${cleanBusinessName}.`,
+        lowStockDefaultThreshold: 15,
+        expiryAlertDays: 90,
+        dailyRevenueGoal: 50000,
+        autoEmailReportsEnabled: false,
+        autoReportEmail: '',
+        autoReportCadence: 'on_eod_close',
+        autoReportTime: '20:00',
+        lastAutoReportDate: '',
+        loyaltyEnabled: true,
+        loyaltyPointsPer100Kes: 1,
+        loyaltyRedeemKesPerPoint: 1,
+        loyaltyTierSilverThreshold: 10000,
+        loyaltyTierGoldThreshold: 50000,
+        updatedByUid: user.uid,
+        updatedAt: now,
+      });
+      wb.set(doc(db, 'businesses', businessId, 'branches', MAIN_BRANCH_ID), {
+        name: 'Main Branch',
+        code: 'MAIN',
+        phone: cleanPhone,
+        address: 'Kenya',
+        kraPin: '',
+        ppbLicense: '',
+        isMainBranch: true,
+        active: true,
+        createdByUid: user.uid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await wb.commit();
+
+      try {
+        localStorage.removeItem(PENDING_BIZ_SIGNUP_KEY);
+        localStorage.removeItem(PENDING_SIGNUP_MODE_KEY);
+        localStorage.removeItem('bluecross_pending_invite');
+      } catch {
+        // Ignore storage errors
+      }
+      setActiveTenantBusinessId(businessId);
+      setActiveBusinessId(businessId);
+      setNeedsOnboarding(false);
+      notify(`Welcome! "${cleanBusinessName}" is live with an 8-day free trial.`, 'success');
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Could not create your business workspace.',
+      };
+    } finally {
+      setOnboardingSubmitting(false);
+    }
+  };
+
+  // Helper: Staff member requests Business Admin approval (or claims invite code immediately)
+  const requestStaffAccess = async (
+    user: User,
+    rawInviteCode?: string
+  ): Promise<{ ok: boolean; message?: string }> => {
+    setOnboardingSubmitting(true);
+    try {
+      if (rawInviteCode?.trim()) {
+        const claimed = await claimStaffInvite(user, rawInviteCode.trim(), false);
+        if (claimed.ok) {
+          setNeedsOnboarding(false);
+          try {
+            localStorage.removeItem(PENDING_SIGNUP_MODE_KEY);
+          } catch {
+            // Ignore
+          }
+          return { ok: true };
+        }
+        return { ok: false, message: claimed.message };
+      }
+
+      const staffRef = doc(db, 'staff', user.uid);
+      await setDoc(staffRef, {
+        uid: user.uid,
+        email: sanitizeString(user.email || 'staff@insightpos.local', BLUEPRINT_LIMITS.emailMax),
+        displayName: sanitizeString(
+          user.displayName || user.email?.split('@')[0] || 'Staff Member',
+          BLUEPRINT_LIMITS.displayNameMax
+        ),
+        photoUrl: sanitizeProductPhotoUrl(user.photoURL || ''),
+        role: 'cashier',
+        active: false,
+        accountType: 'staff',
+        ppbLicense: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      try {
+        localStorage.removeItem(PENDING_SIGNUP_MODE_KEY);
+      } catch {
+        // Ignore
+      }
+      setNeedsOnboarding(false);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Could not submit staff request.',
+      };
+    } finally {
+      setOnboardingSubmitting(false);
     }
   };
 
@@ -863,22 +1049,46 @@ function ChemistPosApp() {
 
         const isOwner = (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
         if (!snap.exists()) {
-          const claimed = pendingCode ? await claimStaffInvite(user, pendingCode, false) : { ok: false };
-          if (!claimed.ok) {
+          let pendingBiz: PendingBusinessSignupPayload | null = null;
+          let pendingMode = '';
+          try {
+            const rawBiz = localStorage.getItem(PENDING_BIZ_SIGNUP_KEY);
+            if (rawBiz) pendingBiz = JSON.parse(rawBiz) as PendingBusinessSignupPayload;
+            pendingMode = localStorage.getItem(PENDING_SIGNUP_MODE_KEY) || '';
+          } catch {
+            pendingBiz = null;
+          }
+
+          if (isOwner) {
             await setDoc(staffRef, {
               uid: user.uid,
-              email: sanitizeString(user.email || 'staff@bluecross.local', BLUEPRINT_LIMITS.emailMax),
+              email: sanitizeString(user.email || 'owner@insightpos.local', BLUEPRINT_LIMITS.emailMax),
               displayName: sanitizeString(
-                user.displayName || user.email?.split('@')[0] || 'Staff Member',
+                user.displayName || user.email?.split('@')[0] || 'Admin',
                 BLUEPRINT_LIMITS.displayNameMax
               ),
               photoUrl: sanitizeProductPhotoUrl(user.photoURL || ''),
-              role: isOwner ? 'admin' : 'cashier',
-              active: isOwner,
+              role: 'admin',
+              active: true,
               ppbLicense: '',
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+          } else if (pendingCode) {
+            const claimed = await claimStaffInvite(user, pendingCode, false);
+            if (!claimed.ok) {
+              setNeedsOnboarding(true);
+            }
+          } else if (pendingBiz?.businessName) {
+            const res = await provisionSelfServeBusiness(user, pendingBiz);
+            if (!res.ok) {
+              setNeedsOnboarding(true);
+            }
+          } else if (pendingMode === 'staff') {
+            await requestStaffAccess(user);
+          } else {
+            // New Google Sign-In user: let them choose Start My Business (8d Trial) vs Join as Staff
+            setNeedsOnboarding(true);
           }
         } else if (isOwner && (snap.data()?.role !== 'admin' || !snap.data()?.active)) {
           await updateDoc(staffRef, {
@@ -893,6 +1103,13 @@ function ChemistPosApp() {
           });
         } else if (!snap.data()?.active && pendingCode) {
           await claimStaffInvite(user, pendingCode, true);
+        } else {
+          setNeedsOnboarding(false);
+          const assignedBiz = String(snap.data()?.businessId || '').trim();
+          if (assignedBiz && !isRootLegacyBusiness(assignedBiz) && !isOwner) {
+            setActiveTenantBusinessId(assignedBiz);
+            setActiveBusinessId(assignedBiz);
+          }
         }
       } catch (err) {
         if (isNetworkOrOfflineError(err)) {
@@ -915,10 +1132,19 @@ function ChemistPosApp() {
             updateConnectionStatus(false);
           }
           if (docSnap.exists()) {
-            setStaffProfile({
+            const profileData = {
               id: docSnap.id,
               ...(docSnap.data({ serverTimestamps: 'estimate' }) as Omit<StaffMember, 'id'>),
-            });
+            };
+            setStaffProfile(profileData);
+            setNeedsOnboarding(false);
+            const assignedBiz = String(profileData.businessId || '').trim();
+            const isOwnerEmail =
+              (profileData.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+            if (assignedBiz && !isRootLegacyBusiness(assignedBiz) && !isOwnerEmail) {
+              setActiveTenantBusinessId(assignedBiz);
+              setActiveBusinessId(assignedBiz);
+            }
           } else if (!docSnap.metadata.fromCache) {
             setStaffProfile(null);
           }
@@ -1223,43 +1449,66 @@ function ChemistPosApp() {
     );
 
     if (staffProfile.role === 'admin' || isBootstrapOwner) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'staff'), limit(200)),
-          (snap) => {
-            const list = snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StaffMember, 'id'>),
-            }));
-            list.sort((a, b) => a.email.localeCompare(b.email));
-            setStaffList(list);
-          },
-          onRootListenerError(OperationType.LIST, 'staff')
-        )
-      );
+      const scopedStaffBizId =
+        !isBootstrapOwner && staffProfile.businessId && !isRootLegacyBusiness(staffProfile.businessId)
+          ? staffProfile.businessId
+          : '';
+      const staffQuery = scopedStaffBizId
+        ? query(collection(db, 'staff'), where('businessId', '==', scopedStaffBizId), limit(200))
+        : isBootstrapOwner
+        ? query(collection(db, 'staff'), limit(200))
+        : null;
+      const invitesQuery = scopedStaffBizId
+        ? query(
+            collection(db, 'staffInvites'),
+            where('businessId', '==', scopedStaffBizId),
+            limit(100)
+          )
+        : isBootstrapOwner
+        ? query(collection(db, 'staffInvites'), limit(100))
+        : null;
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'staffInvites'), limit(100)),
-          (snap) => {
-            const invites = snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StaffInvite, 'id'>),
-            }));
-            invites.sort(
-              (a, b) =>
-                (parseTimestamp(b.createdAt)?.getTime() || 0) -
-                (parseTimestamp(a.createdAt)?.getTime() || 0)
-            );
-            setStaffInvites(invites);
-          },
-          onRootListenerError(OperationType.LIST, 'staffInvites')
-        )
-      );
+      if (staffQuery) {
+        unsubs.push(
+          onSnapshot(
+            staffQuery,
+            (snap) => {
+              const list = snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StaffMember, 'id'>),
+              }));
+              list.sort((a, b) => a.email.localeCompare(b.email));
+              setStaffList(list);
+            },
+            onRootListenerError(OperationType.LIST, 'staff')
+          )
+        );
+      }
+
+      if (invitesQuery) {
+        unsubs.push(
+          onSnapshot(
+            invitesQuery,
+            (snap) => {
+              const invites = snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StaffInvite, 'id'>),
+              }));
+              invites.sort(
+                (a, b) =>
+                  (parseTimestamp(b.createdAt)?.getTime() || 0) -
+                  (parseTimestamp(a.createdAt)?.getTime() || 0)
+              );
+              setStaffInvites(invites);
+            },
+            onRootListenerError(OperationType.LIST, 'staffInvites')
+          )
+        );
+      }
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [staffProfile?.uid, staffProfile?.active, staffProfile?.role, staffProfile?.email, updateConnectionStatus]);
+  }, [staffProfile?.uid, staffProfile?.active, staffProfile?.role, staffProfile?.email, staffProfile?.businessId, updateConnectionStatus]);
 
   // 4a-bis. Fetch backend universal pricing config when online without tearing down Firestore listeners
   useEffect(() => {
@@ -1993,9 +2242,10 @@ function ChemistPosApp() {
     ? hasFeatureAccess(effectiveSubscription, 'shift_management')
     : true;
 
-  // Automated Expiry Reminder Alerts (7d, 3d, 1d, 0d, expired) -> In-app notification + optional email
+  // Automated Expiry Reminder Alerts (7d, 3d, 2d, 1d, 0d, expired) -> Business owner notification + optional email
   useEffect(() => {
     if (!activeStaff?.active || !effectiveSubscription || !effectiveReminderStage) return;
+    if (activeStaff.role !== 'admin' && !isBootstrapAdminUser) return;
     const expiryDate = effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate || 'none';
     const stageKey = `sub_${effectiveReminderStage}_${expiryDate}`;
     const storageKey = `insight_${activeBusinessId}_${activeStaff.uid}_${stageKey}`;
@@ -2014,21 +2264,29 @@ function ChemistPosApp() {
 
     const normPlan = normalizePlanId(effectiveSubscription.plan);
     const planName = PLAN_CATALOG[normPlan].name;
+    const isTrial = String(effectiveSubscription.lastPaymentRef || '')
+      .toUpperCase()
+      .includes('FREE-TRIAL');
+    const subjectLabel = isTrial ? 'Free Trial' : planName;
     const activeCycle = normalizeBillingCycle(effectiveSubscription.billingCycle);
     const cyclePrice = getPlanCyclePriceKes(normPlan, activeCycle, pricingConfig);
     const daysLeft = computeDaysRemaining(expiryDate);
     const title =
       effectiveReminderStage === 'expired'
-        ? `Subscription Expired — ${planName}`
+        ? `${subjectLabel} Expired`
         : effectiveReminderStage === '0d'
-        ? `${planName} Expires Today (${expiryDate})`
+        ? `${subjectLabel} Ends Today (${expiryDate})`
         : effectiveReminderStage === '1d'
-        ? `${planName} Expires Tomorrow`
-        : `${planName} Renews in ${Math.max(0, daysLeft)} Days`;
+        ? `${subjectLabel} Ends Tomorrow (1 Day Left)`
+        : effectiveReminderStage === '2d'
+        ? `${subjectLabel} Ends in 2 Days`
+        : effectiveReminderStage === '3d'
+        ? `${subjectLabel} Ends in 3 Days`
+        : `${subjectLabel} Renews in ${Math.max(0, daysLeft)} Days`;
     const message =
       effectiveReminderStage === 'expired'
-        ? `Your ${planName} expired on ${expiryDate}. Renew now to restore POS sales and reports (your business data is safely preserved).`
-        : `${CYCLE_LABELS[activeCycle]} renewal (${cyclePrice.toLocaleString()} KES) is due on ${expiryDate}. Renew early to extend your subscription.`;
+        ? `Your ${subjectLabel} ended on ${expiryDate}. Complete payment inside Billing & Plans to unlock POS sales and reports (your business data is safely preserved).`
+        : `Your ${subjectLabel} ends on ${expiryDate}. ${CYCLE_LABELS[activeCycle]} plan is ${cyclePrice.toLocaleString()} KES — pay now inside Billing & Plans to avoid interruption.`;
 
     if (!alreadyLoggedLocal && !alreadyInFirestore && !isOffline && firebaseUser) {
       try {
@@ -2042,7 +2300,8 @@ function ChemistPosApp() {
         severity:
           effectiveReminderStage === 'expired' ||
           effectiveReminderStage === '0d' ||
-          effectiveReminderStage === '1d'
+          effectiveReminderStage === '1d' ||
+          effectiveReminderStage === '2d'
             ? 'critical'
             : 'warning',
         title,
@@ -2063,7 +2322,7 @@ function ChemistPosApp() {
           body: JSON.stringify({
             to: targetEmail,
             subject: `${settings.pharmacyName}: ${title}`,
-            text: `${message}\n\nPay via M-Pesa (+254 713289710) or Card inside Billing & Plans.`,
+            text: `${message}\n\nOpen Billing & Plans inside Insight POS to pay via M-Pesa STK Push or Paystack.`,
             brandName: settings.pharmacyName,
             brandSubtitle: settings.branchName,
             logoUrl: sanitizeProductPhotoUrl(settings.logoUrl),
@@ -3803,6 +4062,8 @@ function ChemistPosApp() {
         pendingInviteCode={initialUrlParams.inviteCode}
         prefillEmail={initialUrlParams.email}
         claimingInvite={claimingInvite}
+        needsOnboarding={needsOnboarding}
+        onboardingSubmitting={onboardingSubmitting}
         onClaimInviteCode={async (code) => {
           if (!firebaseUser) {
             return { ok: false, message: 'Sign in first to claim an invite.' };
@@ -3813,6 +4074,18 @@ function ChemistPosApp() {
           } finally {
             setClaimingInvite(false);
           }
+        }}
+        onCreateSelfServeBusiness={async (payload) => {
+          if (!firebaseUser) {
+            return { ok: false, message: 'Sign in first to create your business.' };
+          }
+          return await provisionSelfServeBusiness(firebaseUser, payload);
+        }}
+        onRequestStaffAccess={async (code) => {
+          if (!firebaseUser) {
+            return { ok: false, message: 'Sign in first to request staff access.' };
+          }
+          return await requestStaffAccess(firebaseUser, code);
         }}
         onOfflineCachedLogin={handleOfflineCachedLogin}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -3942,6 +4215,18 @@ function ChemistPosApp() {
     activeBusiness?.status === 'suspended' || effectiveSubscription?.suspended
   );
 
+  // Hard lockout after 8-day free trial or paid subscription expires (except lifetime owners)
+  const isSubscriptionLockedOut = Boolean(
+    !isLifetimeOwner &&
+      !isBootstrapAdminUser &&
+      (isWorkspaceSuspended ||
+        (effectiveSubscription &&
+          !effectiveSubscription.isLifetime &&
+          (effectiveSubscription.status === 'expired' ||
+            effectiveSubscription.status === 'cancelled' ||
+            effectiveReminderStage === 'expired')))
+  );
+
   if (previewStoreSlug) {
     return (
       <InsightOnlineStorefrontView
@@ -3951,6 +4236,113 @@ function ChemistPosApp() {
         fallbackIndustryId={activeIndustry.id}
         onExitPreview={() => setPreviewStoreSlug(null)}
       />
+    );
+  }
+
+  if (isSubscriptionLockedOut) {
+    const expiredDateLabel =
+      effectiveSubscription?.expiryDate || effectiveSubscription?.nextBillingDate || '';
+    const isTrialExpiry = String(effectiveSubscription?.lastPaymentRef || '')
+      .toUpperCase()
+      .includes('FREE-TRIAL');
+
+    return (
+      <ProductIndustryProvider value={activeIndustry.id}>
+        <div className="min-h-screen w-full bg-[#F4F7FB] dark:bg-slate-950 text-[#102A43] dark:text-slate-100 flex flex-col">
+          <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-white dark:bg-slate-900 border-b border-[#E5EAF0] dark:border-slate-800 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BrandLogo
+                size="sm"
+                logoUrl={settings.logoUrl}
+                alt={settings.pharmacyName}
+                industryId={activeIndustry.id}
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold truncate">{settings.pharmacyName}</div>
+                <div className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                  {activeStaff.displayName} · {activeStaff.email}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {businessesList.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setBusinessSwitcherOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Switch Business</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 text-xs font-bold cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Log Out</span>
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 space-y-5">
+            <div className="rounded-2xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/50 p-5 flex items-start gap-3.5">
+              <ShieldAlert className="w-6 h-6 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h1 className="text-base sm:text-lg font-extrabold text-red-900 dark:text-red-100">
+                  {isWorkspaceSuspended
+                    ? 'Account Suspended — Contact Support or Renew'
+                    : isTrialExpiry
+                    ? 'Your 8-Day Free Trial Has Ended'
+                    : 'Subscription Expired — Payment Required'}
+                </h1>
+                <p className="text-xs sm:text-sm text-red-800 dark:text-red-200/90 leading-relaxed">
+                  {expiredDateLabel
+                    ? `Access was locked on ${expiredDateLabel}. `
+                    : 'Access is currently locked. '}
+                  All your products, sales, customers, and history are safely preserved. Choose a plan and complete payment below to unlock your business immediately.
+                </p>
+              </div>
+            </div>
+
+            <BillingView
+              staff={activeStaff}
+              settings={settings}
+              subscription={effectiveSubscription}
+              billingSnapshot={billingSnapshot}
+              invoices={billingInvoices}
+              activeBusinessId={activeBusinessId}
+              activeIndustryId={activeIndustry.id}
+              pricingConfig={pricingConfig}
+              businesses={businessesList}
+              isOffline={isOffline}
+              onSnapshotUpdated={(snap) => void applyServerBillingSnapshot(snap, true)}
+              onPaymentVerified={() => setActiveNav('home')}
+              onPricingUpdated={setPricingConfig}
+              onWorkspaceReset={handleWorkspaceReset}
+              onNotify={notify}
+            />
+          </main>
+
+          {businessSwitcherOpen && (
+            <BusinessSwitcherModal
+              businesses={businessesList}
+              activeBusinessId={activeBusinessId}
+              staff={activeStaff}
+              isAdmin={isOwnerAdmin}
+              isOffline={isOffline}
+              onlineSubscription={effectiveOnlineSubscription}
+              onlineStoreSlug={onlineStoreSlug}
+              onOpenInsightOnline={() => {}}
+              onOpenPublicStorefront={(slug) => setPreviewStoreSlug(slug)}
+              onSwitchBusiness={handleSwitchBusiness}
+              onNotify={notify}
+              onClose={() => setBusinessSwitcherOpen(false)}
+            />
+          )}
+        </div>
+      </ProductIndustryProvider>
     );
   }
 
@@ -5066,18 +5458,25 @@ function ChemistPosApp() {
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="font-bold">
-                      {effectiveReminderStage === 'expired'
-                        ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Expired`
-                        : effectiveReminderStage === '0d'
-                        ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Expires Today`
-                        : effectiveReminderStage === '1d'
-                        ? `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Expires Tomorrow`
-                        : `${PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name} Renews in ${Math.max(
-                            0,
-                            computeDaysRemaining(
-                              effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate
-                            )
-                          )} Days`}
+                      {(() => {
+                        const isTrialBanner = String(effectiveSubscription.lastPaymentRef || '')
+                          .toUpperCase()
+                          .includes('FREE-TRIAL');
+                        const label = isTrialBanner
+                          ? 'Free Trial'
+                          : PLAN_CATALOG[normalizePlanId(effectiveSubscription.plan)].name;
+                        if (effectiveReminderStage === 'expired') return `${label} Expired`;
+                        if (effectiveReminderStage === '0d') return `${label} Ends Today`;
+                        if (effectiveReminderStage === '1d') return `${label} Ends Tomorrow (1 Day Left)`;
+                        if (effectiveReminderStage === '2d') return `${label} Ends in 2 Days`;
+                        if (effectiveReminderStage === '3d') return `${label} Ends in 3 Days`;
+                        return `${label} Renews in ${Math.max(
+                          0,
+                          computeDaysRemaining(
+                            effectiveSubscription.expiryDate || effectiveSubscription.nextBillingDate
+                          )
+                        )} Days`;
+                      })()}
                     </div>
                     <div className="mt-0.5 opacity-90">
                       {effectiveReminderStage === 'expired'
@@ -5437,6 +5836,7 @@ function ChemistPosApp() {
                   businesses={businessesList}
                   isOffline={isOffline}
                   onSnapshotUpdated={(snap) => void applyServerBillingSnapshot(snap, true)}
+                  onPaymentVerified={() => setActiveNav('home')}
                   onPricingUpdated={setPricingConfig}
                   onWorkspaceReset={handleWorkspaceReset}
                   onNotify={notify}

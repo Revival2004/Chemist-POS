@@ -30,7 +30,7 @@ import { BarcodeAndPackageScannerModal } from '../components/BarcodeAndPackageSc
 import { MpesaC2bFeedPanel } from '../components/MpesaC2bFeedPanel';
 import { MpesaSandboxSimulator } from '../components/MpesaSandboxSimulator';
 import { ProductImage } from '../components/ProductMedia';
-import { scopedDoc } from '../lib/tenantScope';
+import { getActiveTenantBusinessId, scopedDoc } from '../lib/tenantScope';
 import {
   calculateLineTotals,
   canApplySaleDiscount,
@@ -945,43 +945,67 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
   const cashInsufficient = cashPortion > 0 && numericCashTendered + 0.01 < cashPortion;
   const cashChange = Math.max(0, Number((numericCashTendered - cashPortion).toFixed(2)));
 
-  const hasDarajaCreds = Boolean(
+  const [bizMpesaStatus, setBizMpesaStatus] = useState<{
+    configured: boolean;
+    stkEnabled: boolean;
+    tillNumber: string;
+  } | null>(null);
+
+  const activeBizKey = getActiveTenantBusinessId();
+
+  useEffect(() => {
+    if (!checkoutOpen || isOffline) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) return;
+        const res = await fetch(
+          `/api/business/mpesa/status?businessId=${encodeURIComponent(activeBizKey)}`,
+          { headers: { Authorization: `Bearer ${idToken}` } }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          configured?: boolean;
+          stkEnabled?: boolean;
+          tillNumber?: string;
+        };
+        if (!cancelled) {
+          setBizMpesaStatus({
+            configured: Boolean(data.configured),
+            stkEnabled: Boolean(data.stkEnabled),
+            tillNumber: String(data.tillNumber || ''),
+          });
+        }
+      } catch {
+        // Ignore non-critical status check failure
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [checkoutOpen, isOffline, activeBizKey]);
+
+  const localHasDarajaCreds = Boolean(
     mpesaConfig?.consumerKey &&
       mpesaConfig?.consumerSecret &&
       mpesaConfig?.shortCode &&
       mpesaConfig?.passkey
   );
-  const stkActive = Boolean(mpesaConfig?.stkEnabled);
-
-  const handleToggleQuickStk = async () => {
-    if (!mpesaConfig) {
-      setCheckoutOpen(false);
-      onOpenSettings();
-      onNotify('Enter your Daraja credentials in Settings.', 'info');
-      return;
-    }
-    try {
-      await setDoc(doc(db, 'mpesaConfigs', staff.uid), {
-        uid: staff.uid,
-        stkEnabled: !mpesaConfig.stkEnabled,
-        darajaEnv: mpesaConfig.darajaEnv || 'sandbox',
-        transactionType: mpesaConfig.transactionType || 'CustomerPayBillOnline',
-        shortCode: mpesaConfig.shortCode || '',
-        tillNumber: mpesaConfig.tillNumber || '',
-        consumerKey: mpesaConfig.consumerKey || '',
-        consumerSecret: mpesaConfig.consumerSecret || '',
-        passkey: mpesaConfig.passkey || '',
-        callbackUrl: mpesaConfig.callbackUrl || '',
-        updatedAt: serverTimestamp(),
-      });
-      onNotify(!mpesaConfig.stkEnabled ? 'M-Pesa STK Push activated.' : 'M-Pesa STK Push deactivated.', 'info');
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `mpesaConfigs/${staff.uid}`);
-    }
-  };
+  const hasDarajaCreds = localHasDarajaCreds || Boolean(bizMpesaStatus?.configured);
+  const stkActive = Boolean(
+    localHasDarajaCreds ? mpesaConfig?.stkEnabled : bizMpesaStatus?.stkEnabled
+  );
+  const displayTillNumber =
+    (mpesaConfig?.transactionType === 'CustomerBuyGoodsOnline' && mpesaConfig?.tillNumber) ||
+    bizMpesaStatus?.tillNumber ||
+    settings.mpesaTill ||
+    mpesaConfig?.shortCode ||
+    settings.mpesaPaybill ||
+    '';
 
   const handleSendPosMpesaStk = async () => {
-    if (mpesaPortion <= 0 || !stkActive || !hasDarajaCreds || !mpesaConfig) return;
+    if (mpesaPortion <= 0 || !stkActive || !hasDarajaCreds) return;
     setStkSending(true);
     setStkFeedback(null);
     setStkStatus('pending');
@@ -993,21 +1017,26 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
+          businessId: activeBizKey,
           phone: mpesaPhone,
           amount: mpesaPortion,
           accountReference: selectedPatient ? selectedPatient.fullName.slice(0, 12) : 'POS-SALE',
           transactionDesc: settings.pharmacyName.slice(0, 13),
-          daraja: {
-            stkEnabled: mpesaConfig.stkEnabled,
-            darajaEnv: mpesaConfig.darajaEnv,
-            transactionType: mpesaConfig.transactionType,
-            shortCode: mpesaConfig.shortCode,
-            tillNumber: mpesaConfig.tillNumber || '',
-            consumerKey: mpesaConfig.consumerKey,
-            consumerSecret: mpesaConfig.consumerSecret,
-            passkey: mpesaConfig.passkey,
-            callbackUrl: mpesaConfig.callbackUrl,
-          },
+          ...(localHasDarajaCreds && mpesaConfig
+            ? {
+                daraja: {
+                  stkEnabled: mpesaConfig.stkEnabled,
+                  darajaEnv: mpesaConfig.darajaEnv,
+                  transactionType: mpesaConfig.transactionType,
+                  shortCode: mpesaConfig.shortCode,
+                  tillNumber: mpesaConfig.tillNumber || '',
+                  consumerKey: mpesaConfig.consumerKey,
+                  consumerSecret: mpesaConfig.consumerSecret,
+                  passkey: mpesaConfig.passkey,
+                  callbackUrl: mpesaConfig.callbackUrl,
+                },
+              }
+            : {}),
         }),
       });
       const rawText = await res.text();
@@ -1050,15 +1079,16 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
     const checkoutId = stkFeedback?.checkoutId;
     if (!checkoutId) return;
     const isSimulatedId = Boolean(stkFeedback?.simulated || checkoutId.startsWith('ws_CO_SIM_'));
-    if (!mpesaConfig && !isSimulatedId) return;
+    if (!hasDarajaCreds && !isSimulatedId) return;
     if (!silent) setStkVerifying(true);
     try {
       const res = await fetch('/api/mpesa/stkquery', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          businessId: activeBizKey,
           checkoutRequestId: checkoutId,
-          ...(mpesaConfig
+          ...(localHasDarajaCreds && mpesaConfig
             ? {
                 daraja: {
                   darajaEnv: mpesaConfig.darajaEnv,
@@ -3316,89 +3346,51 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                 </div>
               )}
 
-              {/* M-PESA STK PUSH & LIVE VERIFICATION */}
+              {/* M-PESA — Clean Phone Number & Business Till Number */}
               {mpesaPortion > 0 && (
-                <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
-                      <Smartphone className="w-3.5 h-3.5" />
-                      M-Pesa Settlement ({formatKES(mpesaPortion)})
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {mpesaConfig?.shortCode && (
-                        <span className="font-mono-num text-[11px] text-emerald-700 dark:text-emerald-400">
-                          {mpesaConfig.transactionType === 'CustomerBuyGoodsOnline' && mpesaConfig.tillNumber
-                            ? `Till ${mpesaConfig.tillNumber}`
-                            : mpesaConfig.shortCode}
-                        </span>
-                      )}
-                      <button
-                        type="button"
+                <div className="bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3.5 space-y-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-emerald-900 dark:text-emerald-300 mb-1">
+                        Phone Number
+                      </label>
+                      <input
+                        type="tel"
                         disabled={isOffline}
-                        onClick={handleToggleQuickStk}
-                        className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
-                          stkActive
-                            ? 'bg-[#16A36A] text-white'
-                            : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {stkActive ? 'STK On' : 'STK Off'}
-                      </button>
+                        value={mpesaPhone}
+                        onChange={(e) => setMpesaPhone(e.target.value)}
+                        placeholder="0712 345 678"
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[#102A43] dark:text-slate-100 font-mono-num disabled:opacity-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-emerald-900 dark:text-emerald-300 mb-1">
+                        Business Till Number
+                      </label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={displayTillNumber || 'Not set'}
+                        className="w-full px-3 py-2 bg-white/80 dark:bg-slate-900/80 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[#102A43] dark:text-slate-100 font-mono-num"
+                      />
                     </div>
                   </div>
 
-                  {!stkActive ? (
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B] dark:text-slate-400">
-                      <span>STK Push off — enter verified M-Pesa receipt code above.</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckoutOpen(false);
-                          onOpenSettings();
-                        }}
-                        className="font-semibold text-[#1565C0] dark:text-blue-400 hover:underline cursor-pointer shrink-0"
-                      >
-                        Daraja Settings
-                      </button>
-                    </div>
-                  ) : !hasDarajaCreds ? (
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
-                      <span>Daraja credentials not yet added. Enter manual M-Pesa code above or configure Daraja.</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckoutOpen(false);
-                          onOpenSettings();
-                        }}
-                        className="font-semibold text-[#1565C0] dark:text-blue-400 hover:underline cursor-pointer shrink-0"
-                      >
-                        Add Credentials
-                      </button>
-                    </div>
-                  ) : (
-                      <div className="flex gap-2">
-                        <input
-                          type="tel"
-                          disabled={isOffline}
-                          value={mpesaPhone}
-                          onChange={(e) => setMpesaPhone(e.target.value)}
-                          placeholder="0712 345 678"
-                          className="flex-1 px-2.5 py-2 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[#102A43] dark:text-slate-100 font-mono-num disabled:opacity-50"
-                        />
-                        <button
-                          type="button"
-                          disabled={stkSending || isOffline}
-                          onClick={handleSendPosMpesaStk}
-                          className="px-3.5 py-2 bg-[#16A36A] hover:bg-[#15803D] disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
-                        >
-                          {isOffline ? 'Offline' : stkSending ? 'Sending…' : 'Send STK Push'}
-                        </button>
-                      </div>
+                  {stkActive && hasDarajaCreds && (
+                    <button
+                      type="button"
+                      disabled={stkSending || isOffline}
+                      onClick={handleSendPosMpesaStk}
+                      className="w-full py-2 px-3.5 bg-[#16A36A] hover:bg-[#15803D] disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white font-semibold rounded-lg cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      {isOffline ? 'Offline' : stkSending ? 'Sending…' : `Send STK Push (${formatKES(mpesaPortion)})`}
+                    </button>
                   )}
 
                   {stkFeedback && (
                     <div
-                      className={`p-2.5 rounded-lg border space-y-2 ${
+                      className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
                         stkStatus === 'confirmed'
                           ? 'bg-emerald-100/70 dark:bg-emerald-950/60 border-emerald-300 text-emerald-900 dark:text-emerald-200'
                           : stkStatus === 'failed'
@@ -3406,169 +3398,20 @@ export const PosTerminalView: React.FC<PosTerminalViewProps> = ({
                           : 'bg-white/90 dark:bg-slate-900/90 border-emerald-200 text-[#102A43] dark:text-slate-200'
                       }`}
                     >
-                      <div className="text-[11px] font-medium">
-                        {stkFeedback.simulated && (
-                          <span className="inline-block mr-1.5 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded bg-indigo-100 dark:bg-indigo-900/80 text-indigo-800 dark:text-indigo-200">
-                            Sandbox
-                          </span>
-                        )}
-                        {stkFeedback.message}
-                        {stkStatus === 'pending' && stkFeedback.checkoutId && (
-                          <span className="ml-1.5 text-emerald-700 dark:text-emerald-400 font-normal">
-                            (Auto-checking every 4s)
-                          </span>
-                        )}
-                      </div>
-                      {(stkFeedback.checkoutId || stkStatus === 'failed') && stkStatus !== 'confirmed' && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          {stkFeedback.checkoutId ? (
-                            <button
-                              type="button"
-                              disabled={stkVerifying}
-                              onClick={handleVerifyMpesaStkStatus}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#1565C0] hover:bg-[#104E96] text-white text-[11px] font-semibold rounded-md cursor-pointer"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${stkVerifying ? 'animate-spin' : ''}`} />
-                              {stkVerifying ? 'Checking…' : 'Check Now'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={stkSending || isOffline || !stkActive || !hasDarajaCreds}
-                              onClick={handleSendPosMpesaStk}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#16A36A] hover:bg-[#15803D] disabled:opacity-50 text-white text-[11px] font-semibold rounded-md cursor-pointer"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${stkSending ? 'animate-spin' : ''}`} />
-                              {stkSending ? 'Retrying…' : 'Retry STK Push'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setStkStatus('idle');
-                              setStkFeedback(null);
-                            }}
-                            className="text-[11px] font-semibold text-[#64748B] hover:text-[#102A43] dark:hover:text-white underline cursor-pointer"
-                          >
-                            Reset / Use Manual Code
-                          </button>
-                        </div>
+                      <span className="font-medium">{stkFeedback.message}</span>
+                      {stkFeedback.checkoutId && stkStatus !== 'confirmed' && (
+                        <button
+                          type="button"
+                          disabled={stkVerifying}
+                          onClick={handleVerifyMpesaStkStatus}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#1565C0] hover:bg-[#104E96] text-white text-[11px] font-semibold rounded-md cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${stkVerifying ? 'animate-spin' : ''}`} />
+                          {stkVerifying ? 'Checking…' : 'Check Now'}
+                        </button>
                       )}
                     </div>
                   )}
-
-                  {/* Sandbox STK Push & Customer Handset PIN Simulator (hidden in live production mode) */}
-                  {(mpesaConfig?.darajaEnv !== 'production' || !hasDarajaCreds) && (
-                    <MpesaSandboxSimulator
-                      amount={mpesaPortion}
-                      businessName={settings.pharmacyName}
-                      accountReference={selectedPatient ? selectedPatient.fullName.slice(0, 12) : 'POS-SALE'}
-                      phone={mpesaPhone}
-                      onPhoneChange={setMpesaPhone}
-                      mpesaConfig={mpesaConfig}
-                      hasDarajaCreds={hasDarajaCreds}
-                      isOffline={isOffline}
-                      activeCheckoutId={stkFeedback?.checkoutId}
-                      stkStatus={stkStatus}
-                      autoCompleteOnConfirm={simAutoComplete}
-                      onAutoCompleteChange={setSimAutoComplete}
-                      onPromptDispatched={({ checkoutId, message, simulated, phone }) => {
-                        setMpesaPhone(phone);
-                        setStkStatus('pending');
-                        setStkFeedback({ checkoutId, message, simulated });
-                      }}
-                      onSimulationOutcome={({
-                        checkoutId,
-                        status,
-                        receiptCode,
-                        payerName,
-                        message,
-                        autoComplete,
-                      }) => {
-                        const resolvedPayer =
-                          payerName?.trim() || matchCustomerNameByPhone(mpesaPhone);
-                        setStkStatus(status);
-                        setStkFeedback({
-                          checkoutId,
-                          message,
-                          simulated: true,
-                          payerName: resolvedPayer || undefined,
-                        });
-                        if (status === 'confirmed' && receiptCode) {
-                          if (resolvedPayer) setDetectedMpesaPayerName(resolvedPayer);
-                          setPayments((prev) =>
-                            prev.map((p) =>
-                              p.method === 'mpesa'
-                                ? {
-                                    ...p,
-                                    reference: receiptCode,
-                                    ...(resolvedPayer ? { payerName: resolvedPayer } : {}),
-                                  }
-                                : p
-                            )
-                          );
-                          onNotify(
-                            `Sandbox M-Pesa confirmed (${receiptCode}${resolvedPayer ? ` · ${resolvedPayer}` : ''})!`,
-                            'success'
-                          );
-                          if (autoComplete && autoSettledCheckoutIdRef.current !== checkoutId) {
-                            autoSettledCheckoutIdRef.current = checkoutId;
-                            window.setTimeout(() => {
-                              void handleCompleteSaleRef.current?.({
-                                mpesaRef: receiptCode,
-                                mpesaPayerName: resolvedPayer || undefined,
-                                stkConfirmed: true,
-                              });
-                            }, 550);
-                          }
-                        } else {
-                          onNotify(message, 'error');
-                        }
-                      }}
-                      onVerifyStatus={handleVerifyMpesaStkStatus}
-                      onNotify={onNotify}
-                    />
-                  )}
-
-                  {/* Live M-Pesa C2B Paybill / Till Auto-Detection & Match Feed */}
-                  <MpesaC2bFeedPanel
-                    expectedAmount={mpesaPortion}
-                    mpesaConfig={mpesaConfig}
-                    hasDarajaCreds={hasDarajaCreds}
-                    isOffline={isOffline}
-                    selectedTransId={matchedC2bTransId}
-                    onApplyPayment={(payment) => {
-                      const resolvedName =
-                        payment.payerName?.trim() ||
-                        matchCustomerNameByPhone(payment.msisdn || '');
-                      setMatchedC2bTransId(payment.transId);
-                      if (resolvedName) setDetectedMpesaPayerName(resolvedName);
-                      if (payment.msisdn) setMpesaPhone(payment.msisdn);
-                      setPayments((prev) =>
-                        prev.map((p) =>
-                          p.method === 'mpesa'
-                            ? {
-                                ...p,
-                                reference: payment.transId,
-                                ...(resolvedName ? { payerName: resolvedName } : {}),
-                              }
-                            : p
-                        )
-                      );
-                      setStkStatus('confirmed');
-                      setStkFeedback({
-                        checkoutId: payment.transId,
-                        simulated: payment.simulated,
-                        payerName: resolvedName || undefined,
-                        message: `Matched ${payment.transId}${resolvedName ? ` from ${resolvedName}` : ''} (${formatKES(payment.amount)}). Ready to complete sale!`,
-                      });
-                      onNotify(
-                        `Matched ${payment.transId}${resolvedName ? ` · ${resolvedName}` : ''}!`,
-                        'success'
-                      );
-                    }}
-                    onNotify={onNotify}
-                  />
                 </div>
               )}
 

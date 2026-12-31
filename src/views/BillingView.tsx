@@ -120,6 +120,7 @@ interface BillingViewProps {
   businesses?: BusinessAccount[];
   isOffline?: boolean;
   onSnapshotUpdated: (snapshot: TenantBillingSnapshot) => void;
+  onPaymentVerified?: () => void;
   onPricingUpdated?: (pricing: PlatformPricingConfig) => void;
   onWorkspaceReset?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -207,6 +208,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
   businesses = [],
   isOffline = false,
   onSnapshotUpdated,
+  onPaymentVerified,
   onPricingUpdated,
   onWorkspaceReset,
   onNotify,
@@ -528,6 +530,9 @@ export const BillingView: React.FC<BillingViewProps> = ({
             `Payment verified. ${getPlanSpec(res.plan).name} active until ${res.tenant.expiryDate}.`,
             'success'
           );
+          setPaystackSession(null);
+          setCheckoutPlan(null);
+          onPaymentVerified?.();
           setCheckoutPlan(null);
           setPaystackSession(null);
         }
@@ -733,20 +738,13 @@ export const BillingView: React.FC<BillingViewProps> = ({
 
   const openCheckoutModal = (planId: SubscriptionPlanId) => {
     setCheckoutPlan(planId);
-    setPayChannel(paystackConfigured ? 'paystack' : 'mpesa_stk');
+    setPayChannel('mpesa_stk');
     setMpesaPhone(subscription?.mpesaPhone || settings.phone || '');
     setMpesaCode('');
     setStkCheckoutId(null);
     setStkMessage(null);
     setCheckoutError(null);
     setPaystackSession(null);
-  };
-
-  const handleCopyOwnerMpesa = async () => {
-    await navigator.clipboard.writeText('0713289710');
-    setCopiedMpesa(true);
-    window.setTimeout(() => setCopiedMpesa(false), 2000);
-    onNotify('M-Pesa billing number copied.', 'success');
   };
 
   const handleInitiateStk = async () => {
@@ -775,33 +773,55 @@ export const BillingView: React.FC<BillingViewProps> = ({
     }
   };
 
-  const handleVerifyStkNow = async () => {
-    if (!stkCheckoutId || isOffline) return;
-    setStkVerifying(true);
-    setCheckoutError(null);
-    try {
-      const res = await verifySubscriptionMpesaStkApi({
-        tenantId: activeTenantId,
-        checkoutRequestId: stkCheckoutId,
-      });
-      if (res.verified && res.tenant && res.payment) {
-        onSnapshotUpdated(res as TenantBillingSnapshot);
-        await mirrorVerifiedInvoiceToFirestore(res.payment);
-        onNotify(
-          `Payment verified. ${getPlanSpec(res.tenant.plan).name} active until ${res.tenant.expiryDate}.`,
-          'success'
-        );
-        setStkCheckoutId(null);
-        setCheckoutPlan(null);
-      } else {
-        setStkMessage(res.resultDesc || 'Still awaiting M-Pesa confirmation on phone.');
+  const handleVerifyStkNow = useCallback(
+    async (silent = false) => {
+      if (!stkCheckoutId || isOffline) return;
+      if (!silent) setStkVerifying(true);
+      if (!silent) setCheckoutError(null);
+      try {
+        const res = await verifySubscriptionMpesaStkApi({
+          tenantId: activeTenantId,
+          checkoutRequestId: stkCheckoutId,
+        });
+        if (res.verified && res.tenant && res.payment) {
+          onSnapshotUpdated(res as TenantBillingSnapshot);
+          await mirrorVerifiedInvoiceToFirestore(res.payment);
+          onNotify(
+            `Payment verified. ${getPlanSpec(res.tenant.plan).name} active until ${res.tenant.expiryDate}.`,
+            'success'
+          );
+          setStkCheckoutId(null);
+          setCheckoutPlan(null);
+          onPaymentVerified?.();
+        } else if (!silent) {
+          setStkMessage(res.resultDesc || 'Still awaiting M-Pesa confirmation on phone.');
+        }
+      } catch (err) {
+        if (!silent) {
+          setCheckoutError(err instanceof Error ? err.message : 'Verification check failed.');
+        }
+      } finally {
+        if (!silent) setStkVerifying(false);
       }
-    } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'Verification check failed.');
-    } finally {
-      setStkVerifying(false);
-    }
-  };
+    },
+    [stkCheckoutId, isOffline, activeTenantId, onSnapshotUpdated, mirrorVerifiedInvoiceToFirestore, onNotify, onPaymentVerified]
+  );
+
+  // Automatically poll Safaricom M-Pesa STK Push status every 3s and redirect straight into the workspace once paid.
+  useEffect(() => {
+    if (!stkCheckoutId || isOffline) return;
+    let attempts = 0;
+    const maxAttempts = 40; // ~2 minutes
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > maxAttempts) {
+        window.clearInterval(timer);
+        return;
+      }
+      void handleVerifyStkNow(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [stkCheckoutId, isOffline, handleVerifyStkNow]);
 
   const handleSubmitManualMpesa = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1282,15 +1302,6 @@ export const BillingView: React.FC<BillingViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyOwnerMpesa}
-                  className="inline-flex items-center gap-2 px-3 py-2 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-semibold text-emerald-800 dark:text-emerald-300 cursor-pointer"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span className="font-mono-num">Billing M-Pesa: {OWNER_BILLING_MPESA}</span>
-                  {copiedMpesa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
                 {isAdmin && !isOffline && (
                   <button
                     type="button"
@@ -1581,9 +1592,6 @@ export const BillingView: React.FC<BillingViewProps> = ({
                   </p>
                 </div>
               </div>
-              <span className="text-xs font-mono-num text-[#64748B] dark:text-slate-400">
-                Desk: {OWNER_BILLING_MPESA}
-              </span>
             </div>
 
             {!canUsePrioritySupport ? (
@@ -2641,23 +2649,13 @@ export const BillingView: React.FC<BillingViewProps> = ({
 
               {payChannel === 'mpesa_manual' && (
                 <form onSubmit={handleSubmitManualMpesa} className="space-y-3.5">
-                  <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-3">
-                    <div>
-                      <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                        Send {formatKES(getPlanCyclePriceKes(checkoutPlan, selectedCycle, activePricing))} via M-Pesa
-                      </div>
-                      <div className="font-mono-num text-sm font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
-                        {OWNER_BILLING_MPESA}
-                      </div>
+                  <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800">
+                    <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                      Amount Due: {formatKES(getPlanCyclePriceKes(checkoutPlan, selectedCycle, activePricing))}
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleCopyOwnerMpesa}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-700 rounded-lg font-semibold text-emerald-800 dark:text-emerald-300 cursor-pointer"
-                    >
-                      {copiedMpesa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedMpesa ? 'Copied' : 'Copy'}
-                    </button>
+                    <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
+                      Submit your M-Pesa confirmation code below for billing verification.
+                    </p>
                   </div>
 
                   <div>
@@ -2741,7 +2739,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
 
                   {!paystackConfigured && (
                     <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
-                      Paystack gateway is not configured on this server. Use M-Pesa ({OWNER_BILLING_MPESA}) instead.
+                      Paystack gateway is not configured on this server. Use M-Pesa STK Push instead.
                     </div>
                   )}
 

@@ -1,6 +1,17 @@
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { getApp, getApps, initializeApp } from 'firebase/app';
+import {
+  browserPopupRedirectResolver,
+  getAuth,
+  GoogleAuthProvider,
+  initializeAuth,
+  inMemoryPersistence,
+  signInWithPopup,
+  signOut,
+  type Auth,
+} from 'firebase/auth';
 import { getDocs, limit, orderBy, query } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { db } from './firebase';
 import { getFefoBatches } from './clinical';
 import { resolveIndustryDefinition } from './industryRegistry';
 import { scopedCollection } from './tenantScope';
@@ -221,6 +232,25 @@ export function clearSheetsAccessToken(): void {
   cachedSheetsTokenExpiresAt = 0;
 }
 
+let sheetsAuthInstance: Auth | null = null;
+
+function getSheetsAuth(): Auth {
+  if (sheetsAuthInstance) return sheetsAuthInstance;
+  const appName = 'sheets-oauth';
+  const secondaryApp = getApps().some((a) => a.name === appName)
+    ? getApp(appName)
+    : initializeApp(firebaseConfig, appName);
+  try {
+    sheetsAuthInstance = initializeAuth(secondaryApp, {
+      persistence: inMemoryPersistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    sheetsAuthInstance = getAuth(secondaryApp);
+  }
+  return sheetsAuthInstance;
+}
+
 export async function connectGoogleSheetsAccount(opts?: {
   loginHint?: string;
   forceConsent?: boolean;
@@ -243,14 +273,19 @@ export async function connectGoogleSheetsAccount(opts?: {
     });
   }
 
-  const result = await signInWithPopup(auth, provider);
+  const sheetsAuth = getSheetsAuth();
+  const result = await signInWithPopup(sheetsAuth, provider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
+  const email = result.user?.email || opts?.loginHint || '';
+  // Clear secondary auth user immediately so no extra session lingers in memory; only the OAuth token is cached.
+  await signOut(sheetsAuth).catch(() => {});
+
   if (!credential?.accessToken) {
     throw new Error('Google did not return a Sheets access token. Please try again and grant access.');
   }
 
   cachedSheetsAccessToken = credential.accessToken;
-  cachedSheetsEmail = result.user?.email || opts?.loginHint || '';
+  cachedSheetsEmail = email;
   cachedSheetsTokenExpiresAt = Date.now() + GOOGLE_TOKEN_LIFETIME_MS;
   return {
     accessToken: cachedSheetsAccessToken,

@@ -228,7 +228,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const isPharmacistOrAdmin = staff.role === 'admin' || staff.role === 'pharmacist';
   const isAccountant = staff.role === 'accountant';
   const isFinanceOrManager = isPharmacistOrAdmin || isAccountant;
-  const canAccessGoogleSheets = staff.role === 'admin' || isAccountant;
+  const canAccessGoogleSheets = staff.role === 'admin';
   const isSubActive = subscription ? isSubscriptionOperational(subscription) : true;
   const canAdvancedExports = subscription ? hasFeatureAccess(subscription, 'advanced_exports') : true;
   const canSmartInsights = subscription ? hasFeatureAccess(subscription, 'smart_insights') : true;

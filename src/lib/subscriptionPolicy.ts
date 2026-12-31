@@ -9,7 +9,7 @@ export type SubscriptionStatus =
   | 'pending_payment'
   | 'cancelled';
 
-export type ExpiryReminderStage = '7d' | '3d' | '1d' | '0d' | 'expired' | null;
+export type ExpiryReminderStage = '7d' | '3d' | '2d' | '1d' | '0d' | 'expired' | null;
 
 export type ProFeatureKey =
   | 'advanced_financial_reports'
@@ -349,7 +349,8 @@ export function getExpiryNotificationStage(params: {
   if (days < 0) return status === 'expired' ? 'expired' : '0d';
   if (days === 0) return '0d';
   if (days === 1) return '1d';
-  if (days <= 3) return '3d';
+  if (days === 2) return '2d';
+  if (days === 3) return '3d';
   if (days <= 7) return '7d';
   return null;
 }
